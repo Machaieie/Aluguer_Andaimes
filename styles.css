@@ -267,7 +267,7 @@ body.modo-chamada .main { padding: 0; background: #0d1216; }
 
 /* Documentos: carimbo e talão */
 .paper { position: relative; }
-.carimbo { position: absolute; right: 26px; bottom: 22px; transform: rotate(-8deg); border: 3px solid #1f8a4c; color: #1f8a4c; font: 700 18px/1 var(--display); letter-spacing: .06em; padding: 6px 12px; border-radius: 6px; opacity: .85; }
+.carimbo { align-self: flex-end; margin: -4px 10px 0 0; transform: rotate(-6deg); border: 3px solid #1f8a4c; color: #1f8a4c; font: 700 18px/1 var(--display); letter-spacing: .06em; padding: 6px 12px; border-radius: 6px; opacity: .85; }
 .talao { flex-direction: row; align-items: center; gap: 18px; flex-wrap: wrap; }
 .talao-senha { border: 3px solid #111; border-radius: 8px; padding: 8px 16px; text-align: center; display: flex; flex-direction: column; }
 .talao-senha span { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
@@ -279,3 +279,17 @@ body.modo-chamada .main { padding: 0; background: #0d1216; }
   .flow-row { grid-template-columns: 24px 1fr 60px 34px; }
   .fila { grid-template-columns: 1fr; }
 }
+
+/* ===== Versão 3: MozScaff ===== */
+.id-chip { display: inline-block; font: 600 11.5px/1.6 ui-monospace, Consolas, monospace; background: color-mix(in srgb, var(--info) 12%, transparent); color: var(--info); border-radius: 4px; padding: 0 6px; vertical-align: middle; }
+.periodo-in { display: grid; grid-template-columns: 90px 1fr; gap: 8px; align-items: center; }
+.periodo-in .seg { width: max-content; }
+.check { display: inline-flex; gap: 8px; align-items: center; cursor: pointer; font-size: 13.5px; }
+.check input { width: 17px; height: 17px; accent-color: var(--accent); }
+.totais { margin-left: auto; width: min(380px, 100%); display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
+.totais > div { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; }
+.totais .tt { border-top: 2px solid var(--ink); margin-top: 4px; padding-top: 7px; font-size: 16px; }
+.doc-tot { width: min(320px, 100%); margin-left: auto; }
+.doc-tot td { padding: 4px 8px; }
+.doc-tot .tt td { font-weight: 700; border-top: 2px solid #111; font-size: 14px; }
+td input[type=number] { max-width: 86px; }
