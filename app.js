@@ -1,27 +1,31 @@
 /* =========================================================
    MozScaff — Sistema de Gestão de Aluguer de Andaimes e Cofragem
-   Protótipo, versão 3.
+   Protótipo, versão 4.
 
    Fluxo (como numa ferragem):
    BALCÃO   Cotação (com ou sem cadastro) → Aprovação → Proforma
-            → Pagamento → Fatura + senha de levantamento
+            → Pagamento (adiantamento) → Fatura + senha de levantamento
    ARMAZÉM  Fila de levantamento → Chamada do cliente
-            → Entrega do material (guia) → Devolução (acerto, danos, perdas)
-   MENSAL   Período de faturação de 26 a 25: faturas automáticas
-            para os clientes que continuam com material.
+            → Nota de entrega → Nota de devolução (danificados, em falta)
+   MENSAL   Período de faturação de 26 a 25: fatura de cada obra pelos
+            dias reais, no formato das proformas mensais de referência.
 
-   Preços por semana; a cotação pode ser em semanas ou em dias
-   (preço diário = preço semanal ÷ 7). Desconto por artigo, custo
-   pelo peso e IVA de 16%.
+   Regras de cálculo (confirmadas nas proformas enviadas pelo cliente):
+   - taxa diária = preço semanal ÷ 7, arredondada a 2 casas;
+   - valor = taxa diária × dias × quantidade em posse;
+   - conta-se o dia de levantamento e o dia de devolução
+     (no dia da devolução paga-se ainda a quantidade anterior);
+   - valor bruto − desconto = total do aluguer; − adiantamento; + IVA 16%.
    Os dados ficam no navegador (localStorage).
    ========================================================= */
 
-const KEY = 'mozscaff-prototipo-v3';
+const KEY = 'mozscaff-prototipo-v4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const r2 = n => Math.round((n + Number.EPSILON) * 100) / 100;
 const mt = n => (n < -0.004 ? '−' : '') + Math.abs(n).toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' MT';
 const nf = n => Number(n).toLocaleString('pt-PT', { maximumFractionDigits: 2 });
+const n2 = n => Number(n).toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dt = iso => iso ? iso.slice(0, 10).split('-').reverse().join('/') : '';
 const hora = iso => iso && iso.length > 10 ? iso.slice(11, 16) : '';
 const pad = (n, l = 4) => String(n).padStart(l, '0');
@@ -29,8 +33,13 @@ const utc = iso => { const [y, m, d] = iso.slice(0, 10).split('-').map(Number); 
 const isoDe = ms => new Date(ms).toISOString().slice(0, 10);
 const diasEntre = (a, b) => Math.round((utc(b) - utc(a)) / 864e5);
 const somarDias = (iso, n) => isoDe(utc(iso) + n * 864e5);
-/* RF20 — não se contam o dia de levantamento nem o de devolução */
-const diasCobrados = (lev, dev) => Math.max(0, diasEntre(lev, dev) - 1);
+/* Contam-se o dia de levantamento e o dia de devolução ("a factura conta a partir da data
+   do levantamento, incluindo a data da devolução", como está impresso nas guias da MozScaff) */
+const diasCobrados = (lev, dev) => Math.max(0, diasEntre(lev, dev) + 1);
+/* Taxa diária = preço semanal ÷ 7, arredondada a 2 casas */
+const taxaDia = precoSemana => r2(precoSemana / 7);
+/* taxa × dias × quantidade, calculado em cêntimos para não haver erros de arredondamento */
+const valorDias = (taxa, dias, qtd) => Math.round(Math.round(taxa * 100) * dias * qtd) / 100;
 const hoje = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1, 2)}-${pad(d.getDate(), 2)}`; };
 const agora = () => { const d = new Date(); return `${hoje()}T${pad(d.getHours(), 2)}:${pad(d.getMinutes(), 2)}`; };
 
@@ -55,28 +64,47 @@ const METODOS = ['Numerário', 'M-Pesa', 'e-Mola', 'POS / cartão', 'Transferên
 
 function estadoVazio() {
   return {
-    versao: 3,
+    versao: 4,
+    // Dados da empresa tal como estão nas notas de entrega e devolução em papel
     empresa: {
-      nome: 'MozScaff, Lda', nuit: '400987654', morada: 'Av. de Moçambique, 1234, Maputo', contactos: '+258 84 000 0000 · geral@mozscaff.co.mz',
+      nome: 'MozScaff, Lda', actividade: 'Montagem e inspecção de andaimes · Construção civil · Manutenção · Cofragem',
+      nuit: '401007458', morada: 'Av. de Moçambique, Bairro do Aeroporto "B", Maputo — Moçambique',
+      contactos: 'Cel. (+258) 87 5050542 / 82 5050544 / 87 8050549 · mozscaff@mozscaff.co.mz',
+      // Conta bancária de exemplo: substituir pelos dados reais em Configurações
       banco: 'BCI — Banco Comercial e de Investimentos', titular: 'MozScaff, Lda', conta: '0012 3456 7890 1', nib: '0008 0000 0123 4567 8901 2'
     },
     config: { iva: 16, taxaKg: 1.5, semanasPadrao: 4, autoProcessar: true },
     armazens: [
-      { id: 'AR-MPT', sigla: 'MP', nome: 'Maputo', local: 'Maputo — Machava, Av. de Moçambique km 9', contactos: '+258 84 000 0001' }
+      { id: 'AR-MPT', sigla: 'MP', nome: 'Maputo', local: 'Av. de Moçambique, Bairro do Aeroporto "B"', contactos: '(+258) 87 5050542' }
     ],
-    // Preço de aluguer por semana e peso de cada peça
+    // Preço por semana, peso por peça (kg) e custo de reposição (cobrado quando a peça falta na devolução).
+    // Artigos de cofragem, escoramento, tubos e ledgers: preços, pesos e custos das proformas e do inventário de referência.
+    // Hook on board, toe board, trap door e escada: artigos das notas da MozScaff, com valores de exemplo a confirmar.
     artigos: [
-      { cod: 'PR-200', cat: 'Prumo', medida: '2,00 m', desc: 'Prumo metálico regulável 2,00 m', precoSemana: 105, peso: 9.5 },
-      { cod: 'PR-250', cat: 'Prumo', medida: '2,50 m', desc: 'Prumo metálico regulável 2,50 m', precoSemana: 126, peso: 11.8 },
-      { cod: 'TR-100', cat: 'Travessa', medida: '1,00 m', desc: 'Travessa de andaime 1,00 m', precoSemana: 56, peso: 4.2 },
-      { cod: 'TR-250', cat: 'Travessa', medida: '2,50 m', desc: 'Travessa de andaime 2,50 m', precoSemana: 84, peso: 9.9 },
-      { cod: 'CH-120', cat: 'Chapa de cofragem', medida: '1,20 m', desc: 'Chapa de cofragem 1,20 × 0,60 m', precoSemana: 175, peso: 14.5 },
-      { cod: 'CH-150', cat: 'Chapa de cofragem', medida: '1,50 m', desc: 'Chapa de cofragem 1,50 × 0,60 m', precoSemana: 210, peso: 18 },
-      { cod: 'BR-FIX', cat: 'Braçadeira', medida: 'Fixa', desc: 'Braçadeira fixa 48 mm', precoSemana: 21, peso: 1.1 },
-      { cod: 'BR-GIR', cat: 'Braçadeira', medida: 'Giratória', desc: 'Braçadeira giratória 48 mm', precoSemana: 28, peso: 1.3 }
+      { cod: 'ST4', cat: 'Andaime', medida: '4,0–4,5 m', desc: 'Scaffold Tube 4m – 4.5m', precoSemana: 72, peso: 15.2, reposicao: 2883 },
+      { cod: 'UL1', cat: 'Andaime', medida: '1000 mm', desc: 'Unistage Ledger 1000', precoSemana: 26, peso: 3.6, reposicao: 854 },
+      { cod: 'UL2', cat: 'Andaime', medida: '2000 mm', desc: 'Unistage Ledger 2000', precoSemana: 38, peso: 6.8, reposicao: 1372 },
+      { cod: 'HLC', cat: 'Andaime', medida: '—', desc: 'Light Duty Connector', precoSemana: 6.09, peso: 0.4, reposicao: 148 },
+      { cod: 'HOB2500', cat: 'Andaime', medida: '2500 mm', desc: 'Hook on Board 2500', precoSemana: 30, peso: 17, reposicao: 2400 },
+      { cod: 'HOB2000', cat: 'Andaime', medida: '2000 mm', desc: 'Hook on Board 2000', precoSemana: 26, peso: 14, reposicao: 2050 },
+      { cod: 'TB2500', cat: 'Andaime', medida: '2500 mm', desc: 'Toe Board 2500', precoSemana: 14, peso: 9, reposicao: 900 },
+      { cod: 'TBC', cat: 'Andaime', medida: '—', desc: 'Toe Board Clip', precoSemana: 3, peso: 0.5, reposicao: 120 },
+      { cod: 'TD', cat: 'Andaime', medida: '—', desc: 'Trap Door', precoSemana: 60, peso: 25, reposicao: 4500 },
+      { cod: 'AL2000', cat: 'Andaime', medida: '2000 mm', desc: 'Access Ladder 2000', precoSemana: 45, peso: 12, reposicao: 3200 },
+      { cod: 'DP14X045', cat: 'Cofragem', medida: '1425 × 450', desc: 'Deck Panel 1425 x 0450', precoSemana: 80, peso: 21.9, reposicao: 5971 },
+      { cod: 'EP09X03', cat: 'Cofragem', medida: '900 × 300', desc: 'E/F Panel 0900 x 0300', precoSemana: 106, peso: 13.5, reposicao: 4140 },
+      { cod: 'H20X12', cat: 'Cofragem', medida: 'até 1,2 m', desc: 'H20 Wooden Beam 0m – 1.2m', precoSemana: 72, peso: 5.4, reposicao: 1326 },
+      { cod: 'HC', cat: 'Cofragem', medida: '—', desc: 'Clamp C (Complete Set)', precoSemana: 18, peso: 1, reposicao: 289 },
+      { cod: 'HW150', cat: 'Cofragem', medida: '150 × 150', desc: 'Form Pad Washer 150 x 150', precoSemana: 13, peso: 1.4, reposicao: 368 },
+      { cod: 'JB', cat: 'Escoramento', medida: '—', desc: 'Jack Base', precoSemana: 48, peso: 4.3, reposicao: 1192 },
+      { cod: 'JJ', cat: 'Escoramento', medida: '—', desc: 'Jack J Head', precoSemana: 48, peso: 4.9, reposicao: 1318 },
+      { cod: 'PSJ', cat: 'Escoramento', medida: '—', desc: 'Prop Spigot J Head', precoSemana: 18, peso: 1.8, reposicao: 700 },
+      { cod: 'HDT', cat: 'Escoramento', medida: '—', desc: 'H/D Tee', precoSemana: 4, peso: 0.08, reposicao: 45 },
+      { cod: 'HDWW', cat: 'Escoramento', medida: '—', desc: 'H/D Wedge', precoSemana: 4, peso: 0.07, reposicao: 22 }
     ],
     stock: {
-      'AR-MPT': { 'PR-200': 520, 'PR-250': 300, 'TR-100': 650, 'TR-250': 350, 'CH-120': 250, 'CH-150': 200, 'BR-FIX': 1000, 'BR-GIR': 600 }
+      'AR-MPT': { ST4: 300, UL1: 1200, UL2: 600, HLC: 800, HOB2500: 400, HOB2000: 300, TB2500: 300, TBC: 400, TD: 40, AL2000: 30,
+        DP14X045: 150, EP09X03: 150, H20X12: 400, HC: 300, HW150: 200, JB: 300, JJ: 150, PSJ: 100, HDT: 1500, HDWW: 1500 }
     },
     utilizadores: [
       { user: 'admin', pass: 'admin123', nome: 'Ana Macuácua', perfil: 'admin', armazemId: null, activo: true },
@@ -85,10 +113,13 @@ function estadoVazio() {
     ],
     sessao: null, armazemAdmin: 'todos', tourVisto: {},
     cotacoes: [], clientes: [], obras: [], guias: [], faturas: [], lotes: [], chamadas: [], periodos: [],
-    seq: { COT: 0, GE: 0, GD: 0, FT: 0, CL: 0, OB: 0 }
+    // As notas continuam a numeração dos blocos em papel (última nota de entrega 000759, de devolução 00744)
+    seq: { COT: 0, NE: 759, ND: 744, FT: 0, CL: 0, OB: 0 }
   };
 }
-const nextId = k => { S.seq[k]++; return `${k}-${pad(S.seq[k])}`; };
+const PAD_SEQ = { NE: 6, ND: 5 };
+const nextId = k => { S.seq[k]++; return `${k}-${pad(S.seq[k], PAD_SEQ[k] || 4)}`; };
+const numPapel = num => num.replace(/^[A-Z]+-/, '');   // NE-000760 → 000760, como no bloco de papel
 
 /* ---------------- Consultas ---------------- */
 const artigo = cod => S.artigos.find(a => a.cod === cod);
@@ -102,18 +133,17 @@ const nomeCliente = id => cliente(id)?.nome ?? '—';
 const cotacao = id => S.cotacoes.find(c => c.id === id);
 const fatura = num => S.faturas.find(f => f.num === num);
 const somaLinhas = ls => ls.reduce((s, l) => s + l.qtd, 0);
-const precoDia = cod => artigo(cod).precoSemana / 7;
 const textoPeriodo = c => c.unidade === 'semanas' ? `${c.n} ${c.n === 1 ? 'semana' : 'semanas'}` : `${c.n} ${c.n === 1 ? 'dia' : 'dias'}`;
 
-/* Cálculo da cotação: preço semanal × dias ÷ 7, menos o desconto da linha,
-   mais o custo pelo peso, mais IVA */
+/* Cálculo da cotação: em semanas, preço semanal × semanas; em dias, taxa diária × dias.
+   Menos o desconto da linha, mais o custo pelo peso, mais IVA */
 function calcCotacao(c) {
   const dias = c.unidade === 'semanas' ? c.n * 7 : c.n;
   const linhas = c.linhas.map(l => {
     const a = artigo(l.cod), desc = +l.desc || 0;
-    const bruto = l.qtd * a.precoSemana * dias / 7;
+    const bruto = c.unidade === 'semanas' ? r2(l.qtd * a.precoSemana * c.n) : valorDias(taxaDia(a.precoSemana), c.n, l.qtd);
     const valor = r2(bruto * (1 - desc / 100));
-    return { cod: l.cod, qtd: l.qtd, desc, precoSemana: a.precoSemana, peso: r2(l.qtd * a.peso), bruto: r2(bruto), valor };
+    return { cod: l.cod, qtd: l.qtd, desc, precoSemana: a.precoSemana, taxaDia: taxaDia(a.precoSemana), peso: r2(l.qtd * a.peso), bruto, valor };
   });
   const subtotal = r2(linhas.reduce((s, l) => s + l.valor, 0));
   const descontos = r2(linhas.reduce((s, l) => s + l.bruto - l.valor, 0));
@@ -129,7 +159,8 @@ const totalCot = c => calcCotacao(c).total;
 const baseFat = f => r2(f.linhas.reduce((s, l) => s + l.valor, 0));
 const ivaFat = f => r2(baseFat(f) * (f.iva ?? 0) / 100);
 const totalFat = f => r2(baseFat(f) + ivaFat(f));
-const estadoPag = f => f.pagamento ? 'Paga' : totalFat(f) < 0 ? 'Crédito' : 'Por pagar';
+/* Uma fatura a zero (aluguer coberto pelo adiantamento) não tem nada a pagar */
+const estadoPag = f => f.pagamento || Math.abs(totalFat(f)) < 0.005 ? 'Paga' : totalFat(f) < 0 ? 'Crédito' : 'Por pagar';
 
 /* Stock de um armazém (arm = id) ou de todos (arm = null) */
 const lista = arm => arm ? [arm] : S.armazens.map(a => a.id);
@@ -147,6 +178,7 @@ function saldoObra(oid) {
   return r;
 }
 const pecasNaObra = oid => Object.values(saldoObra(oid)).reduce((a, b) => a + b, 0);
+const pesoNaObra = oid => r2(Object.entries(saldoObra(oid)).reduce((s, [cod, q]) => s + q * (artigo(cod)?.peso || 0), 0));
 const clientesComMaterial = () => S.clientes.filter(c => obrasDe(c.id).some(o => pecasNaObra(o.id) > 0));
 function senhaSeguinte(arm, data) {
   const n = S.faturas.filter(f => f.tipo === 'Aluguer' && f.armazemId === arm && f.data === data).length + 1;
@@ -170,11 +202,19 @@ function periodosAte(iso, n) {   // os n períodos que terminam até à data ind
 const periodoProcessado = p => S.periodos.find(x => x.id === p.id);
 
 /* ---------------- Regras de negócio ---------------- */
+const pct = v => Math.min(100, Math.max(0, +v || 0));
+/* O mesmo artigo com o mesmo desconto fica numa só linha (nas guias em papel aparecia repetido) */
 function validarLinhas(linhas) {
-  const ls = (linhas || []).filter(l => l.cod && +l.qtd > 0).map(l => ({ cod: l.cod, qtd: +l.qtd, desc: Math.min(100, Math.max(0, +l.desc || 0)) }));
-  if (!ls.length) throw new Error('Adicione pelo menos um artigo com quantidade.');
-  return ls;
+  const m = new Map();
+  (linhas || []).filter(l => l.cod && +l.qtd > 0).forEach(l => {
+    const desc = pct(l.desc), k = `${l.cod}|${desc}`;
+    if (m.has(k)) m.get(k).qtd += +l.qtd; else m.set(k, { cod: l.cod, qtd: +l.qtd, desc });
+  });
+  if (!m.size) throw new Error('Adicione pelo menos um artigo com quantidade.');
+  return [...m.values()];
 }
+/* Linhas sem desconto indicado recebem o desconto habitual do cliente */
+const comDescontoCliente = (linhas, cl) => (linhas || []).map(l => ({ ...l, desc: l.desc === undefined || l.desc === null || l.desc === '' ? (cl?.desconto || 0) : l.desc }));
 
 /* RF05 — não é preciso cadastro para obter cotação; mas pode ligar-se já a um cliente registado */
 function criarCotacao({ nome, contacto, clienteId, obraId, local, unidade, n, data, linhas, armazemOrigem, armazemLevantamento, cobrarPeso, por }) {
@@ -186,7 +226,7 @@ function criarCotacao({ nome, contacto, clienteId, obraId, local, unidade, n, da
     id: nextId('COT'), nome: cl ? cl.nome : nome.trim(), contacto: cl ? cl.contactos : contacto || '', clienteId: cl?.id || null, obraId: cl && obraId ? obraId : null,
     local: local || '', unidade: unidade === 'dias' ? 'dias' : 'semanas', n: +n, data,
     armazemOrigem, armazemLevantamento: armazemLevantamento || armazemOrigem,
-    linhas: validarLinhas(linhas), cobrarPeso: cobrarPeso !== false, estado: 'Pendente', por: por || ''
+    linhas: validarLinhas(comDescontoCliente(linhas, cl)), cobrarPeso: cobrarPeso !== false, estado: 'Pendente', por: por || ''
   };
   S.cotacoes.unshift(c);
   return c;
@@ -211,7 +251,7 @@ function rejeitarCotacao(id) {
 function criarCliente(d) {
   if (!d.nome || !d.nome.trim()) throw new Error('Indique o nome do cliente.');
   if (d.tipo === 'Empresa' && !/^\d{9}$/.test(d.nuit || '')) throw new Error('O NUIT deve ter 9 dígitos.');
-  const c = { id: nextId('CL'), tipo: d.tipo, nome: d.nome.trim(), nuit: d.nuit || '', morada: d.morada || '', alvara: d.alvara || '', contactos: d.contactos || '', historico: [] };
+  const c = { id: nextId('CL'), tipo: d.tipo, nome: d.nome.trim(), nuit: d.nuit || '', morada: d.morada || '', alvara: d.alvara || '', contactos: d.contactos || '', desconto: pct(d.desconto), historico: [] };
   S.clientes.push(c);
   return c;
 }
@@ -225,7 +265,7 @@ function editarCliente(id, d, { quando, por } = {}) {
     (c.historico = c.historico || []).push({ quando: quando || agora(), de: c.nome, para: novo, por: por || '' });
     S.cotacoes.filter(x => x.clienteId === id && ['Pendente', 'Aprovada'].includes(x.estado)).forEach(x => x.nome = novo);
   }
-  Object.assign(c, { tipo: d.tipo, nome: novo, nuit: d.nuit || '', morada: d.morada || '', alvara: d.alvara || '', contactos: d.contactos || '' });
+  Object.assign(c, { tipo: d.tipo, nome: novo, nuit: d.nuit || '', morada: d.morada || '', alvara: d.alvara || '', contactos: d.contactos || '', desconto: pct(d.desconto) });
   return c;
 }
 function criarObra(clienteId, nome, local) {
@@ -261,11 +301,10 @@ function registarPagamento(id, { metodo, ref, quando, armazemLevantamento, por }
   if (!METODOS.includes(metodo)) throw new Error('Indique o método de pagamento.');
   const data = quando.slice(0, 10), k = calcCotacao(c);
   c.armazemLevantamento = arm;
-  const linhas = k.linhas.map(l => {
-    const a = artigo(l.cod);
-    return { cod: l.cod, desc: `${a.desc} — ${textoPeriodo(c)}${l.desc ? `, desconto ${nf(l.desc)}%` : ''}`, qtd: l.qtd, dias: k.dias, preco: r2(a.precoSemana / 7 * (1 - l.desc / 100)), valor: l.valor };
-  });
-  if (k.transporte) linhas.push({ cod: '', desc: `Transporte e manuseamento: ${nf(k.pesoTotal)} kg × ${mt(S.config.taxaKg)}/kg`, qtd: k.pesoTotal, dias: null, preco: S.config.taxaKg, valor: k.transporte, unid: 'kg' });
+  // Linhas de aluguer: são o adiantamento que depois se desconta na fatura mensal
+  const linhas = k.linhas.map(l => ({ cod: l.cod, desc: artigo(l.cod).desc, qtd: l.qtd, dias: k.dias, periodo: textoPeriodo(c), unidade: c.unidade,
+    precoSemana: l.precoSemana, descPct: l.desc, valor: l.valor }));
+  if (k.transporte) linhas.push({ cod: '', desc: `Transporte e manuseamento: ${nf(k.pesoTotal)} kg × ${mt(S.config.taxaKg)}/kg`, qtd: k.pesoTotal, dias: null, preco: S.config.taxaKg, valor: k.transporte, unid: 'kg', servico: true });
   const f = {
     num: nextId('FT'), tipo: 'Aluguer', cotacaoId: c.id, obraId: c.obraId, armazemId: arm, armazemOrigem: c.armazemOrigem,
     data, pagoEm: quando, senha: senhaSeguinte(arm, data), estadoLev: 'Aguarda', diasPrev: k.dias, iva: S.config.iva,
@@ -279,7 +318,7 @@ function registarPagamento(id, { metodo, ref, quando, armazemLevantamento, por }
 function pagarFatura(num, { metodo, ref, quando, por }) {
   const f = fatura(num);
   if (!f) throw new Error('Fatura não encontrada.');
-  if (f.pagamento) throw new Error('Esta fatura já está paga.');
+  if (f.pagamento || Math.abs(totalFat(f)) < 0.005) throw new Error('Esta fatura já está paga ou não tem valor a pagar.');
   if (totalFat(f) < 0) throw new Error('Esta fatura é um crédito a favor do cliente.');
   if (!METODOS.includes(metodo)) throw new Error('Indique o método de pagamento.');
   f.pagamento = { metodo, ref: ref || '', por: por || '', quando };
@@ -297,32 +336,45 @@ function chamarCliente(num, quando) {
 }
 function naoCompareceu(num) { const f = fatura(num); if (f && f.estadoLev === 'Chamado') f.estadoLev = 'Aguarda'; }
 
-/* RF10–RF12 — entrega do material: guia de entrega a partir da fatura paga.
+/* Junta as linhas do mesmo artigo (uma linha por código na nota) */
+function juntarPorCodigo(linhas) {
+  const m = new Map();
+  linhas.forEach(l => { if (m.has(l.cod)) m.get(l.cod).qtd += l.qtd; else m.set(l.cod, { cod: l.cod, qtd: l.qtd, precoSemana: l.precoSemana }); });
+  return [...m.values()];
+}
+
+/* RF10–RF12 — entrega do material: nota de entrega a partir da fatura paga.
    Cada linha pode ter uma descrição (estado das peças, observações). */
 function entregarMaterial(num, { data, matricula, motorista, apontador, obs, notas }) {
   const f = fatura(num);
   if (!f || f.tipo !== 'Aluguer') throw new Error('Fatura não encontrada.');
   if (f.estadoLev === 'Levantado') throw new Error(`O material desta fatura já foi levantado (${f.guia}).`);
-  if (!matricula || !motorista || !apontador) throw new Error('Preencha matrícula, motorista e apontador.');
+  if (!matricula || !motorista || !apontador) throw new Error('Preencha a matrícula, o nome completo de quem levanta e o apontador.');
   const artigos = f.linhas.filter(l => l.cod);
-  for (const l of artigos) {
+  for (const l of juntarPorCodigo(artigos)) {
     const d = noArmazem(f.armazemId, l.cod);
     if (l.qtd > d) throw new Error(`No armazém só há ${d} unidades de ${l.cod}.`);
   }
-  const g = { num: nextId('GE'), tipo: 'Entrega', obraId: f.obraId, armazemId: f.armazemId, data, fatura: f.num, cotacaoId: f.cotacaoId,
-    linhas: artigos.map(l => ({ cod: l.cod, qtd: l.qtd, nota: (notas || {})[l.cod] || '' })), matricula, motorista, apontador, obs: obs || '' };
+  const g = { num: nextId('NE'), tipo: 'Entrega', obraId: f.obraId, armazemId: f.armazemId, data, fatura: f.num, cotacaoId: f.cotacaoId,
+    linhas: juntarPorCodigo(artigos).map(l => ({ ...l, nota: (notas || {})[l.cod] || '' })), matricula, motorista, apontador, obs: obs || '', restoEmUso: true };
   S.guias.push(g);
-  artigos.forEach(l => S.lotes.push({ obraId: f.obraId, armazemId: f.armazemId, cod: l.cod, data, qtd: l.qtd, rest: l.qtd, guia: g.num, precoDia: l.preco,
-    faturadoAte: somarDias(data, f.diasPrev) }));   // dias já pagos: do dia seguinte ao levantamento até aqui
+  // Um lote por linha da fatura: guarda o preço e o desconto com que o material saiu
+  artigos.forEach(l => S.lotes.push({ obraId: f.obraId, armazemId: f.armazemId, cod: l.cod, data, qtd: l.qtd, rest: l.qtd, guia: g.num,
+    precoSemana: l.precoSemana, desc: l.descPct || 0, saidas: [] }));
   Object.assign(f, { estadoLev: 'Levantado', guia: g.num, levantadoEm: data });
   const c = cotacao(f.cotacaoId); if (c) c.estado = 'Levantada';
   return g;
 }
 
-/* RF13, RF16, RF21, RF26, RF27 — devolução: acerto entre os dias reais e os dias já faturados */
+/* RF13, RF16, RF26, RF27 — devolução: reduz o saldo da obra e regista danificados e peças em falta.
+   Os dias de aluguer não se acertam aqui: entram na fatura do período (26 a 25) ou no fecho de conta.
+   As peças em falta cobram-se logo, ao custo de reposição; os danificados, pelo valor acordado. */
 function registarDevolucao({ obraId, armazemId, data, linhas, matricula, motorista, apontador, danos, obs }) {
   if (!obraId) throw new Error('Indique a obra de origem.');
   if (!armazem(armazemId)) throw new Error('Indique o armazém que recebe o material.');
+  if (!data) throw new Error('Indique a data de devolução.');
+  const faturado = faturadoAteObra(obraId);
+  if (faturado && data <= faturado) throw new Error(`Os dias até ${dt(faturado)} já foram faturados nesta obra. A data de devolução tem de ser posterior.`);
   const saldo = saldoObra(obraId);
   const ls = linhas.map(l => ({ cod: l.cod, qtd: +l.qtd || 0, danif: +l.danif || 0, perd: +l.perd || 0, nota: l.nota || '' })).filter(l => l.qtd + l.perd > 0);
   if (!ls.length) throw new Error('Indique as quantidades devolvidas.');
@@ -332,63 +384,161 @@ function registarDevolucao({ obraId, armazemId, data, linhas, matricula, motoris
     const primeiro = S.lotes.filter(x => x.obraId === obraId && x.cod === l.cod && x.rest > 0).map(x => x.data).sort()[0];
     if (primeiro && primeiro > data) throw new Error('A data de devolução é anterior ao levantamento.');
   }
-  const g = { num: nextId('GD'), tipo: 'Devolução', obraId, armazemId, data, linhas: ls, matricula: matricula || '', motorista: motorista || '', apontador: apontador || '', danos: +danos || 0, obs: obs || '' };
+  const g = { num: nextId('ND'), tipo: 'Devolução', obraId, armazemId, data, linhas: ls, matricula: matricula || '', motorista: motorista || '', apontador: apontador || '', danos: +danos || 0, obs: obs || '' };
   S.guias.push(g);
 
-  const ultimoDia = somarDias(data, -1);   // último dia cobrado (não conta o dia de devolução)
-  const acertos = [];
   ls.forEach(l => {
     let devolver = l.qtd, perder = l.perd;
     const lotes = S.lotes.filter(x => x.obraId === obraId && x.cod === l.cod && x.rest > 0 && x.data <= data).sort((a, b) => a.data.localeCompare(b.data));
-    for (const lote of lotes) {
+    for (const lote of lotes) {   // as primeiras peças a sair da obra são as mais antigas
       if (!devolver && !perder) break;
       const t = Math.min(devolver + perder, lote.rest);
       const tp = Math.min(perder, t), td = t - tp;
       lote.rest -= t; perder -= tp; devolver -= td;
+      lote.saidas.push({ data, qtd: t, guia: g.num, perd: tp });
       if (td && lote.armazemId !== armazemId) {
         S.stock[lote.armazemId][l.cod] -= td;
         S.stock[armazemId][l.cod] = (S.stock[armazemId][l.cod] || 0) + td;
       }
       if (tp) S.stock[lote.armazemId][l.cod] -= tp;
-      const reais = diasCobrados(lote.data, data);
-      const dif = diasEntre(lote.faturadoAte, ultimoDia < lote.data ? lote.data : ultimoDia);
-      if (dif !== 0) acertos.push({ cod: l.cod, desc: `Acerto ${lote.guia}: ${reais} dias em obra, ${dif > 0 ? `${dif} dias por faturar` : `${-dif} dias pagos a mais`}`, qtd: t, dias: dif, preco: lote.precoDia, valor: r2(t * dif * lote.precoDia) });
     }
   });
-  if (g.danos) acertos.push({ cod: '', desc: 'Danos e perdas — valor acordado com o cliente', qtd: 1, dias: null, preco: g.danos, valor: g.danos });
+  g.restoEmUso = pecasNaObra(obraId) > 0;
+
+  const custos = ls.filter(l => l.perd).map(l => { const a = artigo(l.cod); return { cod: l.cod, desc: `${a.desc} — em falta na devolução (custo de reposição)`, qtd: l.perd, dias: null, preco: a.reposicao || 0, valor: r2(l.perd * (a.reposicao || 0)) }; });
+  if (g.danos) custos.push({ cod: '', desc: 'Reparação de peças danificadas — valor acordado com o cliente', qtd: 1, dias: null, preco: g.danos, valor: g.danos });
   let f = null;
-  if (acertos.length) {
-    f = { num: nextId('FT'), tipo: 'Acerto de devolução', obraId, armazemId, data, guia: g.num, iva: S.config.iva, linhas: acertos, pagamento: null };
+  if (custos.length) {
+    f = { num: nextId('FT'), tipo: 'Perdas e danos', obraId, armazemId, data, guia: g.num, iva: S.config.iva, linhas: custos, pagamento: null };
     S.faturas.push(f);
+    g.fatura = f.num;
   }
   return { g, f };
 }
 
+/* ---------------- Extrato de aluguer (formato das proformas mensais de referência) ---------------- */
+/* Para cada artigo: saldo anterior, entregas e devoluções, com os dias e o valor de cada troço.
+   Quantidade cobrada num dia d = peças levantadas até d − peças que saíram antes de d
+   (no dia da devolução ainda se paga a quantidade anterior). */
+const saidasAntes = (lote, d) => lote.saidas.reduce((s, x) => x.data < d ? s + x.qtd : s, 0);
+function extratoObra(oid, de, ate) {
+  const grupos = new Map();
+  S.lotes.filter(l => l.obraId === oid && l.data <= ate).forEach(l => {
+    const k = `${l.cod}|${l.precoSemana}|${l.desc}`;
+    if (!grupos.has(k)) grupos.set(k, { cod: l.cod, precoSemana: l.precoSemana, desc: l.desc, lotes: [] });
+    grupos.get(k).lotes.push(l);
+  });
+  const ordem = cod => { const i = S.artigos.findIndex(a => a.cod === cod); return i < 0 ? 999 : i; };
+  const dias = []; for (let d = de; d <= ate; d = somarDias(d, 1)) dias.push(d);
+  const artigos = [];
+  for (const g of [...grupos.values()].sort((a, b) => ordem(a.cod) - ordem(b.cod) || b.desc - a.desc)) {
+    const taxa = taxaDia(g.precoSemana);
+    const q = d => g.lotes.reduce((s, l) => l.data > d ? s : s + l.qtd - saidasAntes(l, d), 0);
+    const entradas = d => g.lotes.filter(l => l.data === d);
+    const saidas = d => g.lotes.flatMap(l => l.saidas.filter(x => x.data === d));
+    const qs = dias.map(q);
+    const linhas = [];
+    let i = 0;
+    while (i < dias.length) {
+      let j = i; while (j + 1 < dias.length && qs[j + 1] === qs[i]) j++;
+      const d = dias[i], n = j - i + 1, saldo = qs[i];
+      const ent = entradas(d), sai = i > 0 ? saidas(dias[i - 1]) : [];
+      const refs = [], movs = [];
+      if (i === 0) {
+        const anterior = saldo - ent.reduce((s, l) => s + l.qtd, 0);
+        if (anterior > 0) { refs.push('Saldo anterior'); movs.push(anterior); }
+      }
+      if (sai.length) { refs.push(...new Set(sai.map(x => x.guia))); movs.push(-sai.reduce((s, x) => s + x.qtd, 0)); }
+      if (ent.length) { refs.push(...new Set(ent.map(l => l.guia))); movs.push(ent.reduce((s, l) => s + l.qtd, 0)); }
+      if (refs.length) {
+        linhas.push({ ref: refs.join(' + '), data: sai.length && !ent.length ? dias[i - 1] : d, mov: movs.reduce((a, b) => a + b, 0),
+          ate: saldo ? dias[j] : '', dias: saldo ? n : 0, saldo, valor: saldo ? valorDias(taxa, n, saldo) : 0 });
+      }
+      i = j + 1;
+    }
+    // Devoluções no último dia: já pagaram esse dia; o saldo baixa para o período seguinte
+    const ult = saidas(ate);
+    if (ult.length) {
+      const qtd = ult.reduce((s, x) => s + x.qtd, 0);
+      linhas.push({ ref: [...new Set(ult.map(x => x.guia))].join(' + '), data: ate, mov: -qtd, ate: '', dias: 0, saldo: qs[qs.length - 1] - qtd, valor: 0 });
+    }
+    if (!linhas.length) continue;
+    const a = artigo(g.cod);
+    artigos.push({ cod: g.cod, descricao: a ? a.desc : g.cod, precoSemana: g.precoSemana, taxa, desc: g.desc, linhas, subtotal: r2(linhas.reduce((s, l) => s + l.valor, 0)) });
+  }
+  const bruto = r2(artigos.reduce((s, a) => s + a.subtotal, 0));
+  // Desconto calculado sobre o total de cada taxa de desconto (como na proforma: um só desconto sobre o bruto)
+  const porTaxa = {}; artigos.forEach(a => porTaxa[a.desc] = (porTaxa[a.desc] || 0) + a.subtotal);
+  const desconto = r2(Object.entries(porTaxa).reduce((s, [p, v]) => s + r2(v * p / 100), 0));
+  const taxas = Object.keys(porTaxa).map(Number).filter(p => p > 0);
+  return { de, ate, artigos, bruto, desconto, descTxt: taxas.length === 1 && Object.keys(porTaxa).length === 1 ? `${nf(taxas[0])}%` : taxas.length ? 'por artigo' : '', aluguer: r2(bruto - desconto) };
+}
+
+/* Adiantamento: o que o cliente pagou no balcão pelo aluguer (sem transporte), de material já levantado,
+   menos o que já foi descontado em faturas mensais */
+function adiantamentoDisponivel(oid, ate) {
+  const pago = S.faturas.filter(f => f.tipo === 'Aluguer' && f.obraId === oid && f.estadoLev === 'Levantado' && (!ate || f.levantadoEm <= ate))
+    .reduce((s, f) => s + f.linhas.filter(l => !l.servico).reduce((a, l) => a + l.valor, 0), 0);
+  const usado = S.faturas.filter(f => f.obraId === oid && f.adiantamento).reduce((s, f) => s + f.adiantamento, 0);
+  return Math.max(0, r2(pago - usado));
+}
+const faturasConta = oid => S.faturas.filter(f => f.obraId === oid && f.extrato);
+const faturadoAteObra = oid => faturasConta(oid).map(f => f.ate).sort().pop() || null;
+const primeiroLevantamento = oid => S.lotes.filter(l => l.obraId === oid).map(l => l.data).sort()[0] || null;
+const ultimaSaida = oid => S.lotes.filter(l => l.obraId === oid).flatMap(l => l.saidas.map(x => x.data)).sort().pop() || null;
+/* Peças que ficam na obra no fim do dia d (depois das devoluções desse dia) */
+const pecasNoFimDe = (oid, d) => S.lotes.filter(l => l.obraId === oid && l.data <= d).reduce((s, l) => s + l.qtd - l.saidas.reduce((a, x) => x.data <= d ? a + x.qtd : a, 0), 0);
+
+/* Conta de uma obra entre duas datas: extrato, desconto, adiantamento, IVA e total.
+   Só conta os dias ainda não faturados. Se a obra fica sem material, desconta todo o adiantamento que sobra
+   (se sobrar mais do que o aluguer, a fatura fica a crédito do cliente). */
+function contaObra(oid, de, ate) {
+  const ja = faturadoAteObra(oid);
+  const ini = ja && ja >= de ? somarDias(ja, 1) : de;
+  if (ini > ate) return null;
+  const e = extratoObra(oid, ini, ate);
+  const disp = adiantamentoDisponivel(oid, ate), semMaterial = pecasNoFimDe(oid, ate) === 0;
+  if (!e.artigos.length && !(semMaterial && disp > 0)) return null;
+  const adiantamento = semMaterial ? disp : Math.min(disp, e.aluguer);
+  const base = r2(e.aluguer - adiantamento), iva = r2(base * S.config.iva / 100);
+  return { ...e, adiantamento, base, iva, total: r2(base + iva), final: semMaterial };
+}
+function emitirConta(oid, c, quando, tipo, p) {
+  const lote = S.lotes.find(l => l.obraId === oid);
+  const linhas = [{ cod: '', desc: `Aluguer de ${dt(c.de)} a ${dt(c.ate)} — valor bruto`, qtd: 1, dias: null, preco: c.bruto, valor: c.bruto }];
+  if (c.desconto) linhas.push({ cod: '', desc: `Desconto de aluguer${c.descTxt ? ` (${c.descTxt})` : ''}`, qtd: 1, dias: null, preco: -c.desconto, valor: -c.desconto });
+  if (c.adiantamento) linhas.push({ cod: '', desc: 'Adiantamento pago no balcão', qtd: 1, dias: null, preco: -c.adiantamento, valor: -c.adiantamento });
+  const f = { num: nextId('FT'), tipo, obraId: oid, armazemId: lote ? lote.armazemId : S.armazens[0].id, data: quando.slice(0, 10), de: c.de, ate: c.ate,
+    periodo: p ? p.id : null, periodoRotulo: p ? p.rotulo : `${dt(c.de)} a ${dt(c.ate)}`, iva: S.config.iva, pagamento: null, adiantamento: c.adiantamento,
+    extrato: { artigos: c.artigos, bruto: c.bruto, desconto: c.desconto, descTxt: c.descTxt, aluguer: c.aluguer }, linhas };
+  S.faturas.push(f);
+  return f;
+}
+
 /* ---------------- Faturação do período (26 a 25) ---------------- */
-/* Para cada obra com material, fatura os dias do período que ainda não foram pagos */
+/* Para cada obra com material no período (ou adiantamento por acertar), a conta dos dias ainda não faturados */
 function previsaoPeriodo(p) {
   const r = {};
-  S.lotes.filter(l => l.rest > 0 && l.data <= p.fim).forEach(l => {
-    const de = somarDias(l.faturadoAte, 1);
-    if (de > p.fim) return;
-    const dias = diasEntre(de, p.fim) + 1;
-    (r[l.obraId] = r[l.obraId] || []).push({ lote: l, de, dias, valor: r2(l.rest * dias * l.precoDia) });
-  });
+  [...new Set(S.lotes.filter(l => l.data <= p.fim).map(l => l.obraId))].forEach(oid => { const c = contaObra(oid, p.ini, p.fim); if (c) r[oid] = c; });
   return r;
 }
 function processarPeriodo(p, quando) {
   if (periodoProcessado(p)) throw new Error(`O período ${p.rotulo} já foi processado.`);
   if (p.fim >= quando.slice(0, 10)) throw new Error(`O período ${p.rotulo} só termina a ${dt(p.fim)}.`);
-  const prev = previsaoPeriodo(p), faturas = [];
-  for (const [obraId, itens] of Object.entries(prev)) {
-    const f = { num: nextId('FT'), tipo: 'Período', obraId, armazemId: itens[0].lote.armazemId, data: quando.slice(0, 10), periodo: p.id, periodoRotulo: p.rotulo, iva: S.config.iva, pagamento: null,
-      linhas: itens.map(x => ({ cod: x.lote.cod, desc: `${artigo(x.lote.cod).desc} (${x.lote.guia}) — ${dt(x.de)} a ${dt(p.fim)}`, qtd: x.lote.rest, dias: x.dias, preco: x.lote.precoDia, valor: x.valor })) };
-    itens.forEach(x => x.lote.faturadoAte = p.fim);
-    S.faturas.push(f); faturas.push(f.num);
-  }
+  const faturas = Object.entries(previsaoPeriodo(p)).map(([oid, c]) => emitirConta(oid, c, quando, 'Período', p).num);
   S.periodos.push({ id: p.id, rotulo: p.rotulo, ini: p.ini, fim: p.fim, quando, faturas });
   return faturas.map(fatura);
 }
+/* Fecho de conta: quando a obra devolve todo o material, fatura-se logo até à última devolução,
+   sem esperar pelo dia 26 */
+function fecharConta(oid, quando) {
+  if (pecasNaObra(oid) > 0) throw new Error('A obra ainda tem material. O fecho de conta faz-se depois de devolvido todo o material.');
+  const ate = ultimaSaida(oid);
+  const c = ate && contaObra(oid, primeiroLevantamento(oid), ate);
+  if (!c) throw new Error('Não há dias por faturar nesta obra.');
+  return emitirConta(oid, c, quando, 'Fecho de conta');
+}
+const podeFecharConta = oid => pecasNaObra(oid) === 0 && !!ultimaSaida(oid) && !!contaObra(oid, primeiroLevantamento(oid), ultimaSaida(oid));
 /* Processamento automático: no dia 26 (ou na primeira vez que o sistema é aberto depois), processa os períodos terminados */
 function processarAutomatico(quando) {
   if (!S.config.autoProcessar) return [];
@@ -407,52 +557,62 @@ function processarAutomatico(quando) {
 /* ---------------- Dados de exemplo ---------------- */
 function dadosExemplo() {
   S = estadoVazio();
-  const h = hoje(), A = 'AR-MPT';
-  const c1 = criarCliente({ tipo: 'Empresa', nome: 'Construtora Limpopo, Lda', nuit: '401234567', morada: 'Av. Julius Nyerere, 850, Maputo', alvara: 'Alvará de 3.ª classe n.º 1234/2024', contactos: '+258 84 123 4567 · obras@limpopo.co.mz' });
+  const h = hoje(), A = 'AR-MPT', por = 'Célia Nhantumbo';
+  const c1 = criarCliente({ tipo: 'Empresa', nome: 'Construtora Limpopo, Lda', nuit: '401234567', morada: 'Av. Julius Nyerere, 850, Maputo', alvara: 'Alvará de 3.ª classe n.º 1234/2024', contactos: '+258 84 123 4567 · obras@limpopo.co.mz', desconto: 10 });
   const c2 = criarCliente({ tipo: 'Particular', nome: 'João Mabunda', morada: 'Bairro da Liberdade, Matola', contactos: '+258 82 765 4321' });
+  const c5 = criarCliente({ tipo: 'Empresa', nome: 'Matola Engenharia, Lda', nuit: '402556677', morada: 'Av. União Africana, 210, Matola', contactos: '+258 87 410 2200' });
   const o1 = criarObra(c1.id, 'Edifício Sommerschield', 'Maputo — Rua da Kaswende, Sommerschield');
   const o2 = criarObra(c1.id, 'Ponte do Limpopo', 'Gaza — Xai-Xai');
-  const o3 = criarObra(c1.id, 'Escola Primária da Maxixe', 'Inhambane — Maxixe');
+  criarObra(c1.id, 'Escola Primária da Maxixe', 'Inhambane — Maxixe');
   const o4 = criarObra(c2.id, 'Moradia Mabunda', 'Matola — Bairro da Liberdade');
+  const o5 = criarObra(c5.id, 'Armazéns da Machava', 'Matola — Machava');
   // Mudança de nome registada no histórico
-  editarCliente(c2.id, { ...c2, nome: 'João Carlos Mabunda' }, { quando: '2026-11-20T10:00', por: 'Célia Nhantumbo' });
+  editarCliente(c2.id, { ...c2, nome: 'João Carlos Mabunda' }, { quando: '2026-11-20T10:00', por });
 
-  const t = { matricula: 'AFG 123 MC', motorista: 'Carlos Muianga' };
-  const ciclo = (dados, cli, ob, pagoEm, metodo, apontador, levantar = true) => {
-    const c = criarCotacao({ armazemOrigem: A, cobrarPeso: true, ...dados, clienteId: cli.id, data: dados.data || pagoEm.slice(0, 10) });
+  const t = { matricula: 'MMM-12-34', motorista: 'Carlos Muianga' };
+  const ciclo = (dados, cli, ob, pagoEm, metodo, levantar = true, dataLev) => {
+    const c = criarCotacao({ armazemOrigem: A, cobrarPeso: true, ...dados, clienteId: cli.id, data: dados.data || pagoEm.slice(0, 10), por });
     aprovarCotacao(c.id, { obraId: ob.id });
-    const f = registarPagamento(c.id, { metodo, ref: metodo === 'Numerário' ? '' : 'REF' + c.id.slice(4), quando: pagoEm, por: dados.por });
-    if (levantar) entregarMaterial(f.num, { ...t, data: pagoEm.slice(0, 10), apontador, obs: 'Material conferido no carregamento' });
+    const f = registarPagamento(c.id, { metodo, ref: metodo === 'Numerário' ? '' : 'REF' + c.id.slice(4), quando: pagoEm, por });
+    if (levantar) entregarMaterial(f.num, { ...t, data: dataLev || pagoEm.slice(0, 10), apontador: 'Rui Sitoe', obs: 'Material conferido no carregamento' });
     return { c, f };
   };
-  ciclo({ unidade: 'semanas', n: 4, data: '2026-09-28', linhas: [{ cod: 'PR-250', qtd: 120, desc: 10 }, { cod: 'TR-250', qtd: 80, desc: 10 }, { cod: 'CH-150', qtd: 60 }], por: 'Célia Nhantumbo' }, c1, o1, '2026-10-01T08:20', 'Transferência bancária', 'Rui Sitoe');
-  ciclo({ unidade: 'semanas', n: 4, data: '2026-10-08', linhas: [{ cod: 'PR-200', qtd: 100 }, { cod: 'TR-100', qtd: 150 }], por: 'Célia Nhantumbo' }, c1, o2, '2026-10-10T09:05', 'Transferência bancária', 'Rui Sitoe');
-  registarDevolucao({ ...t, obraId: o1.id, armazemId: A, data: '2026-10-25', apontador: 'Rui Sitoe', linhas: [{ cod: 'PR-250', qtd: 40, nota: 'Em bom estado' }, { cod: 'TR-250', qtd: 18, perd: 2, nota: '2 perdidas em obra' }], danos: 1200, obs: '2 travessas perdidas em obra' });
-  ciclo({ unidade: 'dias', n: 20, data: '2026-10-30', linhas: [{ cod: 'CH-120', qtd: 80 }, { cod: 'PR-200', qtd: 60 }], por: 'Célia Nhantumbo' }, c1, o3, '2026-11-03T10:40', 'POS / cartão', 'Rui Sitoe');
-  ciclo({ unidade: 'semanas', n: 2, data: '2026-11-04', linhas: [{ cod: 'PR-200', qtd: 20 }, { cod: 'TR-100', qtd: 30 }], cobrarPeso: false, por: 'Célia Nhantumbo' }, c2, o4, '2026-11-05T11:15', 'M-Pesa', 'Rui Sitoe');
-  ciclo({ unidade: 'semanas', n: 4, data: '2026-11-09', linhas: [{ cod: 'BR-FIX', qtd: 300, desc: 5 }, { cod: 'PR-250', qtd: 30 }], por: 'Célia Nhantumbo' }, c1, o1, '2026-11-10T08:45', 'Transferência bancária', 'Rui Sitoe');
-  registarDevolucao({ ...t, obraId: o2.id, armazemId: A, data: '2026-11-12', apontador: 'Rui Sitoe', linhas: [{ cod: 'TR-100', qtd: 50 }] });
-  registarDevolucao({ ...t, obraId: o4.id, armazemId: A, data: '2026-11-18', apontador: 'Rui Sitoe', linhas: [{ cod: 'PR-200', qtd: 20 }, { cod: 'TR-100', qtd: 30, danif: 2, nota: '2 travessas dobradas' }], danos: 800, obs: '2 travessas dobradas' });
-  // Faturação do período 26 Out – 25 Nov, processada a 26 de Novembro
-  const pNov = periodoDe('2026-11-25');
-  processarPeriodo(pNov, '2026-11-26T07:00');
-  S.faturas.filter(f => f.periodo === pNov.id).slice(0, 1).forEach(f => pagarFatura(f.num, { metodo: 'Transferência bancária', ref: 'TRF8812', quando: '2026-11-28T09:00', por: 'Célia Nhantumbo' }));
+  const pagarTodas = (filtro, quando) => S.faturas.filter(f => estadoPag(f) === 'Por pagar' && filtro(f)).forEach(f => pagarFatura(f.num, { metodo: 'Transferência bancária', ref: 'TRF' + f.num.slice(3), quando, por }));
+
+  // Outubro
+  ciclo({ unidade: 'semanas', n: 4, data: '2026-09-28', linhas: [{ cod: 'ST4', qtd: 40 }, { cod: 'UL1', qtd: 400 }, { cod: 'UL2', qtd: 120 }, { cod: 'JB', qtd: 60 }, { cod: 'HDT', qtd: 275 }, { cod: 'HDWW', qtd: 266 }] }, c1, o1, '2026-10-01T08:20', 'Transferência bancária');
+  ciclo({ unidade: 'semanas', n: 4, data: '2026-10-08', linhas: [{ cod: 'DP14X045', qtd: 40 }, { cod: 'EP09X03', qtd: 60 }, { cod: 'H20X12', qtd: 120 }, { cod: 'HC', qtd: 80 }, { cod: 'HW150', qtd: 50 }, { cod: 'JJ', qtd: 20 }, { cod: 'PSJ', qtd: 20 }] }, c1, o2, '2026-10-10T09:05', 'Transferência bancária');
+  // Pedido com o mesmo artigo em linhas separadas, como na nota em papel: o sistema junta-as
+  ciclo({ unidade: 'semanas', n: 3, data: '2026-10-14', cobrarPeso: false, linhas: [{ cod: 'TBC', qtd: 4 }, { cod: 'TB2500', qtd: 25 }, { cod: 'HOB2500', qtd: 10 }, { cod: 'TD', qtd: 8 }, { cod: 'HOB2000', qtd: 4 }, { cod: 'AL2000', qtd: 2 }, { cod: 'TD', qtd: 1 }, { cod: 'HOB2000', qtd: 12 }, { cod: 'HOB2500', qtd: 70 }] }, c5, o5, '2026-10-15T10:30', 'POS / cartão');
+  registarDevolucao({ ...t, obraId: o1.id, armazemId: A, data: '2026-10-20', apontador: 'Rui Sitoe', linhas: [{ cod: 'UL1', qtd: 100, nota: 'Em bom estado' }, { cod: 'UL2', qtd: 20 }], obs: 'Devolução parcial' });
+  processarPeriodo(periodoDe('2026-10-25'), '2026-10-26T07:00');
+  pagarTodas(f => f.periodo === '2026-10', '2026-10-30T09:00');
+
+  // Novembro
+  ciclo({ unidade: 'semanas', n: 2, data: '2026-11-04', cobrarPeso: false, linhas: [{ cod: 'ST4', qtd: 20 }, { cod: 'HLC', qtd: 40 }, { cod: 'HOB2000', qtd: 10 }, { cod: 'AL2000', qtd: 1 }] }, c2, o4, '2026-11-05T11:15', 'M-Pesa');
+  ciclo({ unidade: 'semanas', n: 4, data: '2026-11-09', linhas: [{ cod: 'TB2500', qtd: 40 }, { cod: 'TBC', qtd: 40 }, { cod: 'HOB2500', qtd: 60 }] }, c1, o1, '2026-11-10T08:45', 'Transferência bancária');
+  registarDevolucao({ ...t, obraId: o2.id, armazemId: A, data: '2026-11-12', apontador: 'Rui Sitoe', linhas: [{ cod: 'H20X12', qtd: 40 }, { cod: 'HC', qtd: 28, perd: 2, nota: '2 grampos em falta' }], obs: 'Devolução parcial' });
+  registarDevolucao({ ...t, obraId: o4.id, armazemId: A, data: '2026-11-16', apontador: 'Rui Sitoe', linhas: [{ cod: 'ST4', qtd: 20, danif: 2, nota: '2 tubos dobrados' }, { cod: 'HLC', qtd: 39, perd: 1, nota: '1 conector em falta' }, { cod: 'HOB2000', qtd: 10 }, { cod: 'AL2000', qtd: 1 }], danos: 800, obs: 'Devolução total' });
+  fecharConta(o4.id, '2026-11-17T09:00');   // devolveu tudo antes do fim do período: sobra adiantamento a favor do cliente
+  processarPeriodo(periodoDe('2026-11-25'), '2026-11-26T07:00');
+  pagarTodas(f => f.periodo === '2026-11' && f.obraId === o2.id, '2026-11-28T09:00');
+  pagarTodas(f => f.tipo === 'Perdas e danos' && f.obraId === o4.id, '2026-11-20T10:00');
 
   // Clientes de hoje: pagos e à espera na fila do armazém
   const c3 = criarCliente({ tipo: 'Particular', nome: 'Armando Cossa', morada: 'Marracuene', contactos: '+258 84 555 1020' });
-  const o5 = criarObra(c3.id, 'Casa Cossa', 'Marracuene — Bairro Agostinho Neto');
-  ciclo({ unidade: 'dias', n: 10, data: h, linhas: [{ cod: 'PR-200', qtd: 30 }, { cod: 'CH-120', qtd: 20 }], por: 'Célia Nhantumbo' }, c3, o5, `${h}T08:15`, 'M-Pesa', '', false);
+  const o6 = criarObra(c3.id, 'Casa Cossa', 'Marracuene — Bairro Agostinho Neto');
+  ciclo({ unidade: 'dias', n: 10, data: h, linhas: [{ cod: 'JB', qtd: 30 }, { cod: 'JJ', qtd: 30 }, { cod: 'H20X12', qtd: 40 }] }, c3, o6, `${h}T08:15`, 'M-Pesa', false);
   const c4 = criarCliente({ tipo: 'Empresa', nome: 'Muchanga Construções, EI', nuit: '402998877', morada: 'Av. 24 de Julho, 1500, Maputo', contactos: '+258 86 300 4400' });
-  const o6 = criarObra(c4.id, 'Armazém do Zimpeto', 'Maputo — Zimpeto');
-  ciclo({ unidade: 'semanas', n: 3, data: h, linhas: [{ cod: 'TR-250', qtd: 40, desc: 5 }, { cod: 'BR-GIR', qtd: 120 }, { cod: 'PR-250', qtd: 24 }], por: 'Célia Nhantumbo' }, c4, o6, `${h}T09:40`, 'Numerário', '', false);
+  const o7 = criarObra(c4.id, 'Armazém do Zimpeto', 'Maputo — Zimpeto');
+  ciclo({ unidade: 'semanas', n: 3, data: h, linhas: [{ cod: 'HOB2500', qtd: 40, desc: 5 }, { cod: 'TB2500', qtd: 40 }, { cod: 'ST4', qtd: 24 }] }, c4, o7, `${h}T09:40`, 'Numerário', false);
 
   // Aprovada, à espera de pagamento (cliente sem cadastro prévio)
-  const cp = criarCotacao({ nome: 'Pedro Langa', contacto: '+258 87 220 3311', local: 'Boane', unidade: 'semanas', n: 3, data: h, armazemOrigem: A, linhas: [{ cod: 'TR-100', qtd: 60 }, { cod: 'BR-GIR', qtd: 120 }], por: 'Célia Nhantumbo' });
+  const cp = criarCotacao({ nome: 'Pedro Langa', contacto: '+258 87 220 3311', local: 'Boane', unidade: 'semanas', n: 3, data: h, armazemOrigem: A, linhas: [{ cod: 'UL1', qtd: 60 }, { cod: 'HLC', qtd: 120 }], por });
   aprovarCotacao(cp.id, { novoCliente: { tipo: 'Particular', nome: 'Pedro Langa', morada: 'Boane', contactos: '+258 87 220 3311' }, novaObra: { nome: 'Moradia Langa', local: 'Boane — Campoane' } });
   // Pendentes (uma sem cadastro, outra de cliente registado) e rejeitada
-  const cr = criarCotacao({ nome: 'Hotel Costa Azul', local: 'Vilankulo', unidade: 'semanas', n: 6, data: '2026-11-12', armazemOrigem: A, linhas: [{ cod: 'TR-250', qtd: 200 }, { cod: 'BR-FIX', qtd: 400 }] }); rejeitarCotacao(cr.id);
-  criarCotacao({ clienteId: c1.id, obraId: o1.id, local: o1.local, unidade: 'semanas', n: 2, data: h, armazemOrigem: A, linhas: [{ cod: 'CH-150', qtd: 40, desc: 8 }], por: 'Célia Nhantumbo' });
-  criarCotacao({ nome: 'Samuel Tembe', contacto: '+258 82 100 2030', local: 'Costa do Sol', unidade: 'dias', n: 10, data: h, armazemOrigem: A, linhas: [{ cod: 'CH-150', qtd: 30 }, { cod: 'PR-250', qtd: 40 }], por: 'Célia Nhantumbo' });
+  const cr = criarCotacao({ nome: 'Hotel Costa Azul', local: 'Vilankulo', unidade: 'semanas', n: 6, data: '2026-11-12', armazemOrigem: A, linhas: [{ cod: 'UL2', qtd: 200 }, { cod: 'HLC', qtd: 400 }] }); rejeitarCotacao(cr.id);
+  criarCotacao({ clienteId: c1.id, obraId: o1.id, local: o1.local, unidade: 'semanas', n: 2, data: h, armazemOrigem: A, linhas: [{ cod: 'DP14X045', qtd: 40 }], por });
+  criarCotacao({ nome: 'Samuel Tembe', contacto: '+258 82 100 2030', local: 'Costa do Sol', unidade: 'dias', n: 10, data: h, armazemOrigem: A, linhas: [{ cod: 'EP09X03', qtd: 30 }, { cod: 'ST4', qtd: 40 }], por });
   return S;
 }
 
@@ -496,7 +656,7 @@ function toast(msg) {
 }
 const PILL = {
   Activo: 'p-ok', Pendente: 'p-warn', Aprovada: 'p-info', Paga: 'p-ok', Levantada: 'p-mute', Rejeitada: 'p-mute',
-  Entrega: 'p-info', 'Devolução': 'p-ok', Aluguer: 'p-info', 'Acerto de devolução': 'p-warn', Empresa: 'p-info', Particular: 'p-mute',
+  Entrega: 'p-info', 'Devolução': 'p-ok', Aluguer: 'p-info', 'Período': 'p-mute', 'Fecho de conta': 'p-call', 'Perdas e danos': 'p-warn', Empresa: 'p-info', Particular: 'p-mute',
   Aguarda: 'p-warn', Chamado: 'p-call', Levantado: 'p-ok'
 };
 const ROTULO = { Aguarda: 'Aguarda levantamento', Chamado: 'Chamado', Levantado: 'Levantado', Paga: 'Paga — na fila do armazém' };
@@ -681,15 +841,19 @@ function acoesCotacao(c) {
 function novaCotacao() {
   const arm = armPadrao();
   M = { tipo: 'cot', editId: null, modoCli: 'sem', nome: '', contacto: '', clienteId: '', obraId: '', local: '', unidade: 'semanas', n: S.config.semanasPadrao,
-    data: hoje(), armazemOrigem: arm, armazemLevantamento: arm, cobrarPeso: true, linhas: [{ cod: 'PR-200', qtd: 10, desc: 0 }] };
+    data: hoje(), armazemOrigem: arm, armazemLevantamento: arm, cobrarPeso: true, linhas: [{ cod: S.artigos[0].cod, qtd: 10, desc: 0 }] };
   modal('Nova cotação', '', `<button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn pri" onclick="gravarCotacao()">Gravar cotação</button>`, true);
   redesenhar();
 }
 function novaCotacaoCliente(cid, oid) {
   novaCotacao();
   Object.assign(M, { modoCli: 'cli', clienteId: cid, obraId: oid || '', local: oid ? obra(oid).local : '' });
+  aplicarDescontoCliente();
   redesenhar();
 }
+/* Desconto habitual do cliente: preenche as linhas sem desconto */
+const descontoDoModal = () => (M.modoCli === 'cli' && M.clienteId && cliente(M.clienteId).desconto) || 0;
+function aplicarDescontoCliente() { const d = descontoDoModal(); if (d) M.linhas.forEach(l => { if (!+l.desc) l.desc = d; }); }
 function novaCotacaoObra(oid) { novaCotacaoCliente(obra(oid).clienteId, oid); }
 function editarCotacaoUI(id) {
   const c = cotacao(id);
@@ -706,7 +870,7 @@ CORPOS.cot = () => {
     ${M.modoCli === 'sem' ? `
     <div class="field"><label for="cNome">Nome do interessado</label><input id="cNome" value="${esc(M.nome)}" oninput="M.nome=this.value" placeholder="Ex.: Samuel Tembe"></div>
     <div class="field"><label for="cCont">Contacto (opcional)</label><input id="cCont" value="${esc(M.contacto)}" oninput="M.contacto=this.value" placeholder="+258 8x xxx xxxx"></div>` : `
-    <div class="field"><label for="cCli">Cliente</label><select id="cCli" ${ligado ? 'disabled' : ''} onchange="M.clienteId=this.value;M.obraId='';redesenhar()"><option value="">Seleccione…</option>${S.clientes.map(c => `<option value="${c.id}" ${c.id === M.clienteId ? 'selected' : ''}>${c.id} — ${esc(c.nome)}</option>`).join('')}</select></div>
+    <div class="field"><label for="cCli">Cliente</label><select id="cCli" ${ligado ? 'disabled' : ''} onchange="M.clienteId=this.value;M.obraId='';aplicarDescontoCliente();redesenhar()"><option value="">Seleccione…</option>${S.clientes.map(c => `<option value="${c.id}" ${c.id === M.clienteId ? 'selected' : ''}>${c.id} — ${esc(c.nome)}</option>`).join('')}</select></div>
     <div class="field"><label for="cObra">Obra</label><select id="cObra" ${M.clienteId && !ligado ? '' : 'disabled'} onchange="M.obraId=this.value;if(this.value)M.local=obra(this.value).local;redesenhar()"><option value="">Nova obra (escolhe-se na aprovação)</option>${M.clienteId ? obrasDe(M.clienteId).map(o => `<option value="${o.id}" ${o.id === M.obraId ? 'selected' : ''}>${esc(o.nome)}</option>`).join('') : ''}</select></div>`}
     ${v ? `<div class="field"><label for="cOrig">Armazém onde é feita a cotação</label><select id="cOrig" ${perfil() === 'admin' && !M.editId ? '' : 'disabled'} onchange="const mud=M.armazemLevantamento===M.armazemOrigem;M.armazemOrigem=this.value;if(mud)M.armazemLevantamento=this.value;redesenhar()">${optArmazens(M.armazemOrigem)}</select></div>
     <div class="field"><label for="cLev">Armazém de levantamento</label><select id="cLev" onchange="M.armazemLevantamento=this.value;redesenhar()">${optArmazens(M.armazemLevantamento)}</select></div>` : ''}
@@ -715,14 +879,14 @@ CORPOS.cot = () => {
   </div>
   <div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="n">Disponível</th><th class="n">Preço / semana</th><th class="n">Qtd</th><th class="n">Desconto %</th><th class="n">Peso</th><th class="n">Valor</th><th></th></tr></thead><tbody>
   ${M.linhas.map((l, i) => { const a = artigo(l.cod); return `<tr><td><select id="art${i}" aria-label="Artigo" onchange="M.linhas[${i}].cod=this.value;redesenhar()">${optArtigos(l.cod)}</select></td>
-    <td class="n">${nf(disponivel(arm, l.cod))}</td><td class="n">${mt(a.precoSemana)}</td>
+    <td class="n">${nf(disponivel(arm, l.cod))}</td><td class="n">${mt(a.precoSemana)}${M.unidade === 'dias' ? `<div class="muted" style="font-size:11.5px">${mt(taxaDia(a.precoSemana))} / dia</div>` : ''}</td>
     <td class="n"><input id="qtd${i}" type="number" min="0" value="${l.qtd}" aria-label="Quantidade" oninput="M.linhas[${i}].qtd=+this.value;actTotal()"></td>
     <td class="n"><input id="dsc${i}" type="number" min="0" max="100" step="0.5" value="${l.desc || 0}" aria-label="Desconto" oninput="M.linhas[${i}].desc=+this.value;actTotal()"></td>
     <td class="n" id="lp${i}"></td><td class="n" id="lv${i}"></td>
     <td><button class="btn sm ghost" onclick="M.linhas.splice(${i},1);redesenhar()">Remover</button></td></tr>`; }).join('')}
   </tbody></table></div>
   <div class="toolbar" style="justify-content:space-between">
-    <button class="btn sm" onclick="M.linhas.push({cod:'${S.artigos[0].cod}',qtd:1,desc:0});redesenhar()">+ Adicionar artigo</button>
+    <button class="btn sm" onclick="M.linhas.push({cod:'${S.artigos[0].cod}',qtd:1,desc:descontoDoModal()});redesenhar()">+ Adicionar artigo</button>
     <label class="check"><input type="checkbox" id="cPeso" ${M.cobrarPeso ? 'checked' : ''} onchange="M.cobrarPeso=this.checked;actTotal()"> Cobrar transporte pelo peso (${mt(S.config.taxaKg)}/kg)</label>
   </div>
   <div class="note bad" id="mAviso" hidden></div>
@@ -865,7 +1029,7 @@ function blocoCliente(c, o) {
 function blocoBanco() {
   const e = S.empresa;
   if (!e.conta && !e.nib) return '';
-  return `<div class="doc-box"><b>Dados para pagamento</b>${esc(e.banco)} · Titular: ${esc(e.titular || e.nome)}<br>Conta n.º <b>${esc(e.conta)}</b>${e.nib ? ` · NIB ${esc(e.nib)}` : ''}</div>`;
+  return `<div class="doc-box"><b>Dados para pagamento</b>${esc(e.banco)} · Titular: ${esc(e.titular || e.nome)}<br>Conta n.º <strong>${esc(e.conta)}</strong>${e.nib ? ` · NIB ${esc(e.nib)}` : ''}</div>`;
 }
 function totaisDoc(base, ivaV, total, extra = '') {
   return `<table class="doc-tot"><tbody>${extra}<tr><td>Subtotal</td><td class="n">${mt(base)}</td></tr><tr><td>IVA ${S.config.iva}%</td><td class="n">${mt(ivaV)}</td></tr><tr class="tt"><td>Total</td><td class="n">${mt(total)}</td></tr></tbody></table>`;
@@ -882,7 +1046,8 @@ function docProforma(c) {
     ${k.transporte ? `<tr><td></td><td>Transporte e manuseamento: ${nf(k.pesoTotal)} kg × ${mt(S.config.taxaKg)}/kg</td><td colspan="4"></td><td class="n">${mt(k.transporte)}</td></tr>` : ''}
     </tbody></table>
     ${totaisDoc(k.base, k.iva, k.total, k.descontos ? `<tr><td>Descontos concedidos</td><td class="n">${mt(-k.descontos)}</td></tr>` : '')}
-    <div style="color:#555">Preço por semana; para períodos em dias, preço diário = preço semanal ÷ 7. O valor final depende dos dias reais em obra.</div>
+    <div style="color:#555">Preço por unidade e por semana. Em dias, taxa diária = preço semanal ÷ 7, arredondada a 2 casas. Contam-se o dia de levantamento e o dia de devolução.
+      O valor pago é um adiantamento: a fatura mensal (26 a 25) cobra os dias reais em obra e desconta-o.</div>
     ${titulo === 'Fatura proforma' ? blocoBanco() + `<div class="doc-box"><b>Como levantar</b>1. Pague no balcão ou por transferência. 2. Apresente esta proforma ou a fatura no armazém. 3. Aguarde que o seu nome seja chamado.</div>` : ''}
     ${c.estado === 'Paga' || c.estado === 'Levantada' ? `<div class="carimbo">PAGO · ${c.faturaNum}</div>` : ''}
   </div>`;
@@ -894,25 +1059,53 @@ function verCotacao(id) {
 }
 function docFatura(f) {
   const o = obra(f.obraId), c = cliente(o.clienteId), a = armazem(f.armazemId), ep = estadoPag(f);
-  const sub = { Aluguer: 'paga no balcão, pelo período da cotação', 'Período': `faturação do período ${f.periodoRotulo}, material que continua na obra`, 'Acerto de devolução': 'diferença entre os dias reais e os dias faturados, e danos/perdas' }[f.tipo];
-  return `<div class="paper">${cabecalho('Fatura', f.num, `<div>Data: ${dt(f.data)}${f.pagoEm ? ' ' + hora(f.pagoEm) : ''}</div>${f.cotacaoId ? `<div>Proforma: ${f.cotacaoId}</div>` : ''}${f.guia ? `<div>Guia: ${f.guia}</div>` : ''}`, f.armazemOrigem || f.armazemId)}
+  const sub = { Aluguer: 'paga no balcão, pelo período da cotação (adiantamento)', 'Período': `aluguer do período de faturação ${f.periodoRotulo}`,
+    'Fecho de conta': 'conta final da obra, depois de devolvido todo o material', 'Perdas e danos': 'peças em falta (ao custo de reposição) e reparação de danificadas' }[f.tipo];
+  let corpo;
+  if (f.extrato) corpo = docExtrato(f.extrato, { adiantamento: f.adiantamento, base: baseFat(f), iva: ivaFat(f), total: totalFat(f), taxaIva: f.iva });
+  else if (f.tipo === 'Aluguer') {
+    const art = f.linhas.filter(l => l.cod), serv = f.linhas.filter(l => !l.cod);
+    corpo = `<table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Qtd</th><th>Período</th><th class="n">Preço/semana</th><th class="n">Desc.</th><th class="n">Valor</th></tr></thead><tbody>
+    ${art.map(l => `<tr><td class="code">${l.cod}</td><td>${esc(l.desc)}</td><td class="n">${nf(l.qtd)}</td><td>${esc(l.periodo || '')}</td><td class="n">${mt(l.precoSemana)}${l.unidade === 'dias' ? `<div style="color:#666;font-size:11px">${mt(taxaDia(l.precoSemana))}/dia</div>` : ''}</td><td class="n">${l.descPct ? nf(l.descPct) + '%' : '—'}</td><td class="n">${mt(l.valor)}</td></tr>`).join('')}
+    ${serv.map(l => `<tr><td>—</td><td colspan="5">${esc(l.desc)}</td><td class="n">${mt(l.valor)}</td></tr>`).join('')}
+    </tbody></table>${totaisDoc(baseFat(f), ivaFat(f), totalFat(f))}`;
+  } else corpo = `<table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Qtd</th><th class="n">Preço unitário</th><th class="n">Valor</th></tr></thead><tbody>
+    ${f.linhas.map(l => `<tr><td class="code">${l.cod || '—'}</td><td>${esc(l.desc)}</td><td class="n">${nf(l.qtd)}${l.unid ? ' ' + l.unid : ''}</td><td class="n">${mt(l.preco)}</td><td class="n">${mt(l.valor)}</td></tr>`).join('')}
+    </tbody></table>${totaisDoc(baseFat(f), ivaFat(f), totalFat(f))}`;
+  return `<div class="paper">${cabecalho('Fatura', f.num, `<div>Data: ${dt(f.data)}${f.pagoEm ? ' ' + hora(f.pagoEm) : ''}</div>${f.cotacaoId ? `<div>Proforma: ${f.cotacaoId}</div>` : ''}${f.guia ? `<div>Nota: ${f.guia}</div>` : ''}`, f.armazemOrigem || f.armazemId)}
     ${blocoCliente(c, o)}
-    <div><b>${esc(f.tipo)}</b> — ${sub}</div>
-    <table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Qtd</th><th class="n">Dias</th><th class="n">Preço/dia</th><th class="n">Valor</th></tr></thead><tbody>
-    ${f.linhas.map(l => `<tr><td class="code">${l.cod || '—'}</td><td>${esc(l.desc)}</td><td class="n">${nf(l.qtd)}${l.unid ? ' ' + l.unid : ''}</td><td class="n">${l.dias === null ? '—' : l.dias}</td><td class="n">${l.dias === null ? '—' : mt(l.preco)}</td><td class="n">${mt(l.valor)}</td></tr>`).join('')}
-    </tbody></table>
-    ${totaisDoc(baseFat(f), ivaFat(f), totalFat(f))}
+    <div><b>${esc(f.tipo)}</b> — ${sub}${f.extrato ? `. Aluguer de <b>${dt(f.de)}</b> a <b>${dt(f.ate)}</b>.` : ''}</div>
+    ${corpo}
     ${f.pagamento ? `<div>Pago por <b>${esc(f.pagamento.metodo)}</b>${f.pagamento.ref ? ` · ref. ${esc(f.pagamento.ref)}` : ''} a ${dt(f.pagamento.quando)}${f.pagamento.por ? ` · ${esc(f.pagamento.por)}` : ''}.</div>`
-      : ep === 'Crédito' ? '<div><b>Crédito a favor do cliente</b>, a descontar numa próxima fatura.</div>' : `<div><b>Por pagar.</b></div>${blocoBanco()}`}
+      : ep === 'Crédito' ? '<div><b>Crédito a favor do cliente</b>, a descontar numa próxima fatura.</div>' : ep === 'Paga' ? '<div><b>Nada a pagar:</b> o aluguer deste período ficou coberto pelo adiantamento.</div>' : `<div><b>Por pagar.</b></div>${blocoBanco()}`}
     ${f.pagamento ? '<div class="carimbo">PAGO</div>' : ''}
   </div>
   ${f.tipo === 'Aluguer' ? `<div class="cut">recortar · talão de levantamento</div>
   <div class="paper talao">
     <div class="talao-senha"><span>Senha</span><b>${f.senha}</b></div>
     <div><b style="font-size:15px">Talão de levantamento</b><br>Fatura ${f.num} · Proforma ${f.cotacaoId}<br>Cliente: <b>${esc(c.nome)}</b> (${c.id})<br>Levantar no armazém <b>${esc(a.nome)}</b> · ${esc(a.local)}<br>
-      ${f.linhas.filter(l => l.cod).map(l => `${nf(l.qtd)} × ${l.cod}`).join(' · ')}<br><span style="color:#555">Apresente este talão no armazém e aguarde que o seu nome seja chamado.</span></div>
+      ${juntarPorCodigo(f.linhas.filter(l => l.cod)).map(l => `${nf(l.qtd)} × ${l.cod}`).join(' · ')}<br><span style="color:#555">Apresente este talão no armazém e aguarde que o seu nome seja chamado.</span></div>
     ${f.estadoLev === 'Levantado' ? `<div class="carimbo">LEVANTADO · ${f.guia}</div>` : ''}
   </div>` : ''}`;
+}
+/* Extrato de aluguer por artigo, no formato da proforma mensal: documento, data, movimento, até, dias, saldo, preço/semana, valor */
+function docExtrato(e, t) {
+  return `<table class="extrato"><thead><tr><th>Documento</th><th>Data</th><th class="n">Mov.</th><th>Até</th><th class="n">Dias</th><th class="n">Saldo</th><th class="n">Preço/semana</th><th class="n">Valor</th></tr></thead><tbody>
+    ${e.artigos.map(a => `<tr class="ext-art"><td colspan="8"><span class="code">${a.cod}</span> ${esc(a.descricao)} <span style="color:#666">· ${mt(a.precoSemana)}/semana = ${mt(a.taxa)}/dia${a.desc ? ` · desconto ${nf(a.desc)}%` : ''}</span></td></tr>
+      ${a.linhas.map(l => `<tr><td>${esc(l.ref)}</td><td>${dt(l.data)}</td><td class="n">${l.mov > 0 ? '' : '−'}${nf(Math.abs(l.mov))}</td><td>${dt(l.ate)}</td><td class="n">${l.dias || ''}</td><td class="n">${nf(l.saldo)}</td><td class="n">${l.dias ? n2(a.precoSemana) : ''}</td><td class="n">${l.dias ? n2(l.valor) : ''}</td></tr>`).join('')}
+      <tr class="ext-sub"><td colspan="7">Subtotal</td><td class="n">${n2(a.subtotal)}</td></tr>`).join('') || '<tr><td colspan="8">Sem material no período.</td></tr>'}
+  </tbody></table>
+  <table class="doc-tot"><tbody>
+    <tr><td>Valor bruto do aluguer</td><td class="n">${mt(e.bruto)}</td></tr>
+    ${e.desconto ? `<tr><td>Desconto de aluguer${e.descTxt ? ` (${e.descTxt})` : ''}</td><td class="n">${mt(-e.desconto)}</td></tr>` : ''}
+    <tr><td><b>Total do aluguer</b></td><td class="n"><b>${mt(e.aluguer)}</b></td></tr>
+    ${t.adiantamento ? `<tr><td>Adiantamento pago no balcão</td><td class="n">${mt(-t.adiantamento)}</td></tr>` : ''}
+    <tr><td>Base tributável</td><td class="n">${mt(t.base)}</td></tr>
+    <tr><td>IVA ${nf(t.taxaIva ?? S.config.iva)}%</td><td class="n">${mt(t.iva)}</td></tr>
+    <tr class="tt"><td>${t.total < 0 ? 'Crédito a favor do cliente' : 'Valor a pagar'}</td><td class="n">${mt(t.total)}</td></tr>
+  </tbody></table>
+  <div style="color:#555;font-size:11.5px">Nota: o aluguer é por unidade e por semana. Taxa diária = preço semanal ÷ 7, arredondada a 2 casas; valor = taxa diária × dias × saldo.
+    Contam-se o dia de levantamento e o dia de devolução. "Saldo anterior": material que já estava na obra no início do período.</div>`;
 }
 function verFatura(num) {
   const f = fatura(num);
@@ -941,9 +1134,10 @@ function vFaturas() {
   if (F.obra) fs = fs.filter(f => f.obraId === F.obra);
   if (F.per) { const p = periodoPorId(F.per); fs = fs.filter(f => f.data >= p.ini && f.data <= p.fim); }
   if (F.pag) fs = fs.filter(f => estadoPag(f) === F.pag);
-  const sim = window._sim || (window._sim = { lev: '2026-11-01', dev: '2026-11-05', qtd: 10, cod: 'PR-200' });
-  const dSim = diasCobrados(sim.lev, sim.dev), pd = precoDia(sim.cod);
-  return `<div class="head"><div><h1>Faturas</h1><p>Aluguer: emitida no pagamento. Período: emitida no dia 26 para quem continua com material. Acerto: emitida na devolução. Todas com IVA de ${S.config.iva}%.</p></div></div>
+  const sim = window._sim || (window._sim = { lev: '2026-11-01', dev: '2026-11-05', qtd: 10, cod: 'DP14X045' });
+  if (!artigo(sim.cod)) sim.cod = S.artigos[0].cod;
+  const dSim = diasCobrados(sim.lev, sim.dev), pS = artigo(sim.cod).precoSemana, td = taxaDia(pS), vSim = valorDias(td, dSim, sim.qtd);
+  return `<div class="head"><div><h1>Faturas</h1><p><b>Aluguer</b>: paga no balcão, é o adiantamento. <b>Período</b>: emitida no dia 26 com os dias reais de cada obra, descontando o adiantamento. <b>Fecho de conta</b>: quando a obra devolve todo o material. <b>Perdas e danos</b>: na devolução. Todas com IVA de ${S.config.iva}%.</p></div></div>
   <div class="card"><div class="toolbar">
     <select id="fCli" aria-label="Cliente" onchange="window._ff.cli=this.value;window._ff.obra='';render()"><option value="">Todos os clientes</option>${S.clientes.map(c => `<option value="${c.id}" ${F.cli === c.id ? 'selected' : ''}>${c.id} — ${esc(c.nome)}</option>`).join('')}</select>
     <select id="fObra" aria-label="Obra" onchange="window._ff.obra=this.value;render()" ${F.cli ? '' : 'disabled'}><option value="">Todas as obras</option>${F.cli ? obrasDe(F.cli).map(o => `<option value="${o.id}" ${F.obra === o.id ? 'selected' : ''}>${esc(o.nome)}</option>`).join('') : ''}</select>
@@ -958,9 +1152,9 @@ function vFaturas() {
       <label class="muted" for="sL">Levantado</label><input id="sL" type="date" value="${sim.lev}" onchange="window._sim.lev=this.value;render()" style="width:auto">
       <label class="muted" for="sD">Devolvido</label><input id="sD" type="date" value="${sim.dev}" onchange="window._sim.dev=this.value;render()" style="width:auto">
     </div>
-    <div>Levantado a ${dt(sim.lev)} e devolvido a ${dt(sim.dev)}: <b>${dSim} dias cobrados</b> (não contam o dia de levantamento nem o de devolução).<br>
-    Preço diário = ${mt(artigo(sim.cod).precoSemana)} por semana ÷ 7 = ${mt(r2(pd))}.<br>
-    ${nf(sim.qtd)} × ${dSim} dias × ${mt(r2(pd))} = <b>${mt(r2(sim.qtd * dSim * pd))}</b> + IVA ${S.config.iva}% = <b>${mt(r2(sim.qtd * dSim * pd * (1 + S.config.iva / 100)))}</b></div>
+    <div>Levantado a ${dt(sim.lev)} e devolvido a ${dt(sim.dev)}: <b>${dSim} dias cobrados</b> (contam o dia de levantamento e o de devolução).<br>
+    Taxa diária = ${mt(pS)} por semana ÷ 7 = ${mt(td)} (arredondada a 2 casas).<br>
+    ${mt(td)} × ${dSim} dias × ${nf(sim.qtd)} peças = <b>${mt(vSim)}</b> + IVA ${S.config.iva}% = <b>${mt(r2(vSim + r2(vSim * S.config.iva / 100)))}</b> (antes de descontos e do adiantamento)</div>
   </div>`;
 }
 
@@ -972,10 +1166,10 @@ function vPeriodo() {
   const ps = periodosAte(h, 6);
   const sel = periodoPorId(window._per) || ps.find(p => p.fim < h && !periodoProcessado(p) && Object.keys(previsaoPeriodo(p)).length) || ps[0];
   const proc = periodoProcessado(sel), terminado = sel.fim < h;
-  const prev = previsaoPeriodo(sel);
-  const linhasPrev = Object.entries(prev).map(([oid, it]) => { const base = r2(it.reduce((s, x) => s + x.valor, 0)); return { o: obra(oid), it, base, total: r2(base * (1 + S.config.iva / 100)) }; });
+  const linhasPrev = Object.entries(previsaoPeriodo(sel)).map(([oid, c]) => ({ o: obra(oid), c }));
+  const soma = k => r2(linhasPrev.reduce((s, x) => s + x.c[k], 0));
   const ccm = clientesComMaterial();
-  return `<div class="head"><div><h1>Faturação mensal</h1><p>O período de faturação vai do dia 26 de um mês ao dia 25 do mês seguinte. No fim de cada período, cada obra que continua com material recebe uma fatura pelos dias que ainda não foram pagos.</p></div></div>
+  return `<div class="head"><div><h1>Faturação mensal</h1><p>O período de faturação vai do dia 26 de um mês ao dia 25 do mês seguinte. Cada obra recebe uma fatura com os dias reais de cada artigo (saldo anterior, entregas e devoluções), o desconto, o adiantamento pago no balcão e o IVA.</p></div></div>
   <div class="grid g3">
     <div class="card kpi"><span class="lbl">Período actual</span><span class="val" style="font-size:24px">${actual.rotulo}</span><span class="sub">Termina dentro de ${diasEntre(h, actual.fim)} dias</span></div>
     <div class="card kpi"><span class="lbl">Clientes com material</span><span class="val">${ccm.length}</span><span class="sub">${nf(S.lotes.reduce((s, l) => s + l.rest, 0))} peças em ${S.obras.filter(o => pecasNaObra(o.id)).length} obras</span></div>
@@ -990,16 +1184,24 @@ function vPeriodo() {
     </div>
     ${proc ? tabelaFaturas(proc.faturas.map(fatura)) : `
     <h3>${terminado ? 'Faturas a emitir' : 'Previsão se o material continuar na obra até ' + dt(sel.fim)}</h3>
-    <div class="tbl-wrap"><table><thead><tr><th>Cliente</th><th>Obra</th><th class="n">Peças</th><th>Dias a faturar</th><th class="n">Subtotal</th><th class="n">Total c/ IVA</th></tr></thead><tbody>
-    ${linhasPrev.map(x => `<tr><td>${esc(nomeCliente(x.o.clienteId))} ${idCli(x.o.clienteId)}</td><td><a href="#obra-${x.o.id}">${esc(x.o.nome)}</a></td><td class="n">${nf(x.it.reduce((s, i) => s + i.lote.rest, 0))}</td><td>${[...new Set(x.it.map(i => `${dt(i.de)} a ${dt(sel.fim)}`))].join('<br>')}</td><td class="n">${mt(x.base)}</td><td class="n"><b>${mt(x.total)}</b></td></tr>`).join('') || '<tr><td colspan="6" class="empty">Nenhuma obra com dias por faturar neste período.</td></tr>'}
-    </tbody>${linhasPrev.length ? `<tfoot><tr><td colspan="4">Total</td><td class="n">${mt(r2(linhasPrev.reduce((s, x) => s + x.base, 0)))}</td><td class="n">${mt(r2(linhasPrev.reduce((s, x) => s + x.total, 0)))}</td></tr></tfoot>` : ''}</table></div>`}
+    <div class="tbl-wrap"><table><thead><tr><th>Cliente</th><th>Obra</th><th>Dias</th><th class="n">Valor bruto</th><th class="n">Desconto</th><th class="n">Adiantamento</th><th class="n">Total c/ IVA</th><th></th></tr></thead><tbody>
+    ${linhasPrev.map(x => `<tr><td>${esc(nomeCliente(x.o.clienteId))} ${idCli(x.o.clienteId)}</td><td><a href="#obra-${x.o.id}">${esc(x.o.nome)}</a></td><td>${dt(x.c.de)} a ${dt(x.c.ate)}</td><td class="n">${mt(x.c.bruto)}</td><td class="n">${x.c.desconto ? mt(-x.c.desconto) : '—'}</td><td class="n">${x.c.adiantamento ? mt(-x.c.adiantamento) : '—'}</td><td class="n"><b>${mt(x.c.total)}</b></td><td><button class="btn sm" onclick="verExtrato('${x.o.id}','${x.c.de}','${x.c.ate}')">Extrato</button></td></tr>`).join('') || '<tr><td colspan="8" class="empty">Nenhuma obra com dias por faturar neste período.</td></tr>'}
+    </tbody>${linhasPrev.length ? `<tfoot><tr><td colspan="3">Total</td><td class="n">${mt(soma('bruto'))}</td><td class="n">${mt(-soma('desconto'))}</td><td class="n">${mt(-soma('adiantamento'))}</td><td class="n">${mt(soma('total'))}</td><td></td></tr></tfoot>` : ''}</table></div>`}
   </div>
   <div class="card"><h3>Clientes com material em obra</h3>
-    <div class="tbl-wrap"><table><thead><tr><th>Cliente</th><th>Obras com material</th><th class="n">Peças</th><th>Pago até</th><th class="n">Por pagar</th><th></th></tr></thead><tbody>
-    ${ccm.map(c => { const os = obrasDe(c.id).filter(o => pecasNaObra(o.id)); const lotes = S.lotes.filter(l => l.rest > 0 && os.some(o => o.id === l.obraId)); const ate = lotes.map(l => l.faturadoAte).sort()[0];
+    <div class="tbl-wrap"><table><thead><tr><th>Cliente</th><th>Obras com material</th><th class="n">Peças</th><th class="n">Peso</th><th>Faturado até</th><th class="n">Adiantamento por usar</th><th class="n">Por pagar</th><th></th></tr></thead><tbody>
+    ${ccm.map(c => { const os = obrasDe(c.id).filter(o => pecasNaObra(o.id)); const ate = os.map(o => faturadoAteObra(o.id) || '').sort()[0];
       const dev = S.faturas.filter(f => obra(f.obraId).clienteId === c.id && estadoPag(f) === 'Por pagar').reduce((s, f) => s + totalFat(f), 0);
-      return `<tr><td><b>${esc(c.nome)}</b> ${idCli(c.id)}</td><td>${os.map(o => `<a href="#obra-${o.id}">${esc(o.nome)}</a>`).join(', ')}</td><td class="n">${nf(lotes.reduce((s, l) => s + l.rest, 0))}</td><td>${dt(ate)} ${ate < h ? `<span class="pill p-warn">${diasEntre(ate, h)} dias por faturar</span>` : ''}</td><td class="n">${dev ? `<b class="txt-bad">${mt(dev)}</b>` : '—'}</td><td><button class="btn sm" onclick="window._ff={cli:'${c.id}'};location.hash='#faturas'">Faturas</button></td></tr>`; }).join('') || '<tr><td colspan="6" class="empty">Nenhum cliente com material em obra.</td></tr>'}
+      const adi = r2(os.reduce((s, o) => s + adiantamentoDisponivel(o.id), 0));
+      return `<tr><td><b>${esc(c.nome)}</b> ${idCli(c.id)}</td><td>${os.map(o => `<a href="#obra-${o.id}">${esc(o.nome)}</a>`).join(', ')}</td><td class="n">${nf(os.reduce((s, o) => s + pecasNaObra(o.id), 0))}</td><td class="n">${nf(os.reduce((s, o) => s + pesoNaObra(o.id), 0))} kg</td><td>${ate ? dt(ate) : '<span class="muted">ainda não faturado</span>'}</td><td class="n">${adi ? mt(adi) : '—'}</td><td class="n">${dev ? `<b class="txt-bad">${mt(dev)}</b>` : '—'}</td><td class="row-act"><button class="btn sm" onclick="imprimirInventarioCliente('${c.id}')">Inventário</button><button class="btn sm" onclick="window._ff={cli:'${c.id}'};location.hash='#faturas'">Faturas</button></td></tr>`; }).join('') || '<tr><td colspan="8" class="empty">Nenhum cliente com material em obra.</td></tr>'}
     </tbody></table></div></div>`;
+}
+/* Extrato provisório de uma obra (antes de emitir a fatura) */
+function verExtrato(oid, de, ate) {
+  const o = obra(oid), c = contaObra(oid, de, ate);
+  if (!c) return toast('Não há dias por faturar nesta obra.');
+  modal(`Extrato — ${o.nome}`, `<div class="paper">${cabecalho('Extrato de aluguer', o.id, `<div>De ${dt(c.de)} a ${dt(c.ate)}</div><div>Provisório · ${dt(hoje())}</div>`)}${blocoCliente(cliente(o.clienteId), o)}${docExtrato(c, { ...c, taxaIva: S.config.iva })}</div>`,
+    `<button class="btn" onclick="fecharModal()">Fechar</button><button class="btn pri" onclick="imprimir()">Imprimir</button>`, true);
 }
 function processarUI(id) {
   const fs = tentar(() => processarPeriodo(periodoPorId(id), agora())); if (!fs) return;
@@ -1019,7 +1221,7 @@ function vRelatorios() {
   const tot = r2(fs.reduce((s, f) => s + totalFat(f), 0)), base = r2(fs.reduce((s, f) => s + baseFat(f), 0));
   const porPer = ps.slice().reverse().map(p => ({ p, v: S.faturas.filter(f => doArm(f) && f.data >= p.ini && f.data <= p.fim).reduce((s, f) => s + totalFat(f), 0) }));
   const pMax = Math.max(1, ...porPer.map(x => Math.abs(x.v)));
-  const porTipo = ['Aluguer', 'Período', 'Acerto de devolução'].map(t => ({ t, v: fs.filter(f => f.tipo === t).reduce((s, f) => s + totalFat(f), 0) }));
+  const porTipo = ['Aluguer', 'Período', 'Fecho de conta', 'Perdas e danos'].map(t => ({ t, v: fs.filter(f => f.tipo === t).reduce((s, f) => s + totalFat(f), 0) }));
   return `<div class="head"><div><h1>Relatórios de faturação</h1><p>Por período de faturação (26 a 25), cliente e obra.</p></div>
     <div class="actions"><button class="btn" onclick="imprimirRelatorio()">Imprimir relatório</button></div></div>
   <div class="card"><div class="toolbar">
@@ -1059,9 +1261,9 @@ function vClientes() {
     <div class="actions"><input id="qCli" type="search" placeholder="Procurar por nome, ID ou NUIT" value="${esc(window._qc || '')}" oninput="window._qc=this.value;render();const e=$('#qCli');e.focus();e.setSelectionRange(e.value.length,e.value.length)" style="width:240px" aria-label="Procurar cliente">
     ${pode('cliente') ? `<button class="btn pri" onclick="novoCliente()">Novo cliente</button>` : ''}</div></div>
   ${cs.map(c => { const h = c.historico || [], ult = h[h.length - 1]; return `<div class="card">
-    <div class="head"><div><h2>${esc(c.nome)} ${idCli(c.id)} ${pill(c.tipo)}</h2><p>${c.nuit ? `NUIT ${esc(c.nuit)} · ` : ''}${esc(c.morada)} · ${esc(c.contactos)}${c.alvara ? ` · ${esc(c.alvara)}` : ''}</p>
+    <div class="head"><div><h2>${esc(c.nome)} ${idCli(c.id)} ${pill(c.tipo)}${c.desconto ? ` <span class="pill p-info">desconto ${nf(c.desconto)}%</span>` : ''}</h2><p>${c.nuit ? `NUIT ${esc(c.nuit)} · ` : ''}${esc(c.morada)} · ${esc(c.contactos)}${c.alvara ? ` · ${esc(c.alvara)}` : ''}</p>
       ${ult ? `<p class="muted" style="font-size:12.5px">Antes: ${esc(ult.de)} · nome alterado a ${dt(ult.quando)}${ult.por ? ` por ${esc(ult.por)}` : ''}${h.length > 1 ? ` (${h.length} alterações)` : ''}</p>` : ''}</div>
-      <div class="actions">${pode('cotacao') ? `<button class="btn sm pri" onclick="novaCotacaoCliente('${c.id}')">Nova cotação</button>` : ''}${pode('cliente') ? `<button class="btn sm" onclick="editarClienteUI('${c.id}')">Editar</button><button class="btn sm" onclick="novaObra('${c.id}')">+ Nova obra</button>` : ''}${perfil() !== 'apontador' ? `<button class="btn sm" onclick="window._ff={cli:'${c.id}'};location.hash='#faturas'">Faturas</button>` : ''}</div></div>
+      <div class="actions">${pode('cotacao') ? `<button class="btn sm pri" onclick="novaCotacaoCliente('${c.id}')">Nova cotação</button>` : ''}${pode('cliente') ? `<button class="btn sm" onclick="editarClienteUI('${c.id}')">Editar</button><button class="btn sm" onclick="novaObra('${c.id}')">+ Nova obra</button>` : ''}${obrasDe(c.id).some(o => pecasNaObra(o.id)) ? `<button class="btn sm" onclick="imprimirInventarioCliente('${c.id}')">Inventário</button>` : ''}${perfil() !== 'apontador' ? `<button class="btn sm" onclick="window._ff={cli:'${c.id}'};location.hash='#faturas'">Faturas</button>` : ''}</div></div>
     <div class="grid g3">${obrasDe(c.id).map(o => { const p = pecasNaObra(o.id); const fs = S.faturas.filter(f => f.obraId === o.id); return `
       <a href="#obra-${o.id}" class="card obra-card">
         <div><b>${esc(o.nome)}</b><div class="muted" style="font-size:12.5px">${esc(o.local)}</div></div>
@@ -1082,33 +1284,44 @@ function movimentosObra(oid) {
 function tabelaMapa(oid) {
   const rows = movimentosObra(oid), v = variosArmazens();
   return `<table><thead><tr><th>Data</th><th>Guia</th><th>Tipo</th>${v ? '<th>Armazém</th>' : ''}<th>Código</th><th>Descrição</th><th class="n">Quantidade</th><th class="n">Saldo do artigo</th><th class="n">Saldo total</th></tr></thead><tbody>
-  ${rows.map(r => `<tr><td>${dt(r.g.data)}</td><td class="code">${r.g.num}</td><td>${r.g.tipo}</td>${v ? `<td>${esc(armazem(r.g.armazemId).sigla)}</td>` : ''}<td class="code">${r.l.cod}</td><td>${esc(artigo(r.l.cod).desc)}${r.l.perd ? ` <span class="txt-bad">(${r.l.perd} perdidas)</span>` : ''}${r.l.nota ? `<div class="muted" style="font-size:12px">${esc(r.l.nota)}</div>` : ''}</td><td class="n">${r.q > 0 ? '+' : '−'}${nf(Math.abs(r.q))}</td><td class="n">${nf(r.saldoArt)}</td><td class="n"><b>${nf(r.tot)}</b></td></tr>`).join('') || '<tr><td colspan="9" class="empty">Sem movimentos.</td></tr>'}
+  ${rows.map(r => `<tr><td>${dt(r.g.data)}</td><td class="code">${r.g.num}</td><td>${r.g.tipo}</td>${v ? `<td>${esc(armazem(r.g.armazemId).sigla)}</td>` : ''}<td class="code">${r.l.cod}</td><td>${esc(artigo(r.l.cod).desc)}${r.l.perd ? ` <span class="txt-bad">(${r.l.perd} em falta)</span>` : ''}${r.l.nota ? `<div class="muted" style="font-size:12px">${esc(r.l.nota)}</div>` : ''}</td><td class="n">${r.q > 0 ? '+' : '−'}${nf(Math.abs(r.q))}</td><td class="n">${nf(r.saldoArt)}</td><td class="n"><b>${nf(r.tot)}</b></td></tr>`).join('') || '<tr><td colspan="9" class="empty">Sem movimentos.</td></tr>'}
   </tbody></table>`;
 }
+/* Inventário da obra (como o relatório de inventário de referência): saldo, peso e custo de reposição de cada artigo */
+function linhasInventario(oid) {
+  return Object.entries(saldoObra(oid)).map(([cod, q]) => { const a = artigo(cod); return { cod, desc: a.desc, saldo: q, peso: r2(q * (a.peso || 0)), rep: a.reposicao || 0, total: r2(q * (a.reposicao || 0)) }; })
+    .sort((x, y) => S.artigos.findIndex(a => a.cod === x.cod) - S.artigos.findIndex(a => a.cod === y.cod));
+}
 function tabelaInventario(oid) {
-  const lotes = S.lotes.filter(l => l.obraId === oid && l.rest > 0).sort((a, b) => a.data.localeCompare(b.data)), h = hoje(), v = variosArmazens();
-  return `<table><thead><tr><th>Código</th><th>Descrição</th><th>Guia</th>${v ? '<th>Saiu de</th>' : ''}<th>Levantado em</th><th class="n">Qtd no local</th><th class="n">Dias decorridos</th><th>Pago até</th></tr></thead><tbody>
-  ${lotes.map(l => { const d = Math.max(0, diasEntre(l.data, h)), por = diasEntre(l.faturadoAte, somarDias(h, -1)); return `<tr><td class="code">${l.cod}</td><td>${esc(artigo(l.cod).desc)}</td><td class="code">${l.guia}</td>${v ? `<td>${esc(armazem(l.armazemId).sigla)}</td>` : ''}<td>${dt(l.data)}</td><td class="n">${nf(l.rest)}</td><td class="n">${d}</td><td>${dt(l.faturadoAte)}${por > 0 ? ` <span class="pill p-warn">${por} dias por faturar</span>` : ''}</td></tr>`; }).join('') || '<tr><td colspan="8" class="empty">Sem material no local.</td></tr>'}
-  </tbody>${lotes.length ? `<tfoot><tr><td colspan="${v ? 5 : 4}">Total no local</td><td class="n">${nf(lotes.reduce((s, l) => s + l.rest, 0))}</td><td colspan="2"></td></tr></tfoot>` : ''}</table>`;
+  const ls = linhasInventario(oid), soma = k => r2(ls.reduce((s, l) => s + l[k], 0));
+  return `<table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Saldo</th><th class="n">Peso (kg)</th><th class="n">Custo de reposição</th><th class="n">Valor total</th></tr></thead><tbody>
+  ${ls.map(l => `<tr><td class="code">${l.cod}</td><td>${esc(l.desc)}</td><td class="n">${nf(l.saldo)}</td><td class="n">${nf(l.peso)}</td><td class="n">${mt(l.rep)}</td><td class="n">${mt(l.total)}</td></tr>`).join('') || '<tr><td colspan="6" class="empty">Sem material no local.</td></tr>'}
+  </tbody>${ls.length ? `<tfoot><tr><td colspan="2">Totais da obra</td><td class="n">${nf(soma('saldo'))}</td><td class="n">${nf(soma('peso'))}</td><td></td><td class="n">${mt(soma('total'))}</td></tr></tfoot>` : ''}</table>`;
 }
 function vObra(oid) {
   const o = obra(oid); if (!o) return `<div class="empty">Obra não encontrada.</div>`;
-  const c = cliente(o.clienteId), tab = window._to || 'mapa';
-  const fs = S.faturas.filter(f => f.obraId === oid);
+  const c = cliente(o.clienteId), tab = window._to || 'mapa', h = hoje();
+  const fs = S.faturas.filter(f => f.obraId === oid), fat = faturadoAteObra(oid);
+  const prov = contaObra(oid, primeiroLevantamento(oid) || h, h < (ultimaSaida(oid) || '') ? ultimaSaida(oid) : h);
   return `<div class="head"><div><a href="#clientes" class="muted">← Clientes e obras</a><h1>${esc(o.nome)}</h1><p>${esc(c.nome)} ${idCli(c.id)} · ${esc(o.local)} · ${o.id}</p></div>
-    <div class="actions">${pode('armazem') && pecasNaObra(oid) ? `<button class="btn" onclick="novaDevolucao('${oid}')">Registar devolução</button>` : ''}${pode('cotacao') ? `<button class="btn pri" onclick="novaCotacaoObra('${oid}')">Nova cotação para esta obra</button>` : ''}</div></div>
+    <div class="actions">${pode('pagamento') && podeFecharConta(oid) ? `<button class="btn" onclick="fecharContaUI('${oid}')">Fechar conta</button>` : ''}${pode('armazem') && pecasNaObra(oid) ? `<button class="btn" onclick="novaDevolucao('${oid}')">Registar devolução</button>` : ''}${pode('cotacao') ? `<button class="btn pri" onclick="novaCotacaoObra('${oid}')">Nova cotação para esta obra</button>` : ''}</div></div>
   <div class="grid g4">
-    <div class="card kpi"><span class="lbl">Peças no local</span><span class="val">${nf(pecasNaObra(oid))}</span></div>
-    <div class="card kpi"><span class="lbl">Guias emitidas</span><span class="val">${S.guias.filter(g => g.obraId === oid).length}</span></div>
-    <div class="card kpi"><span class="lbl">Faturas</span><span class="val">${fs.length}</span><span class="sub">${fs.filter(f => estadoPag(f) === 'Por pagar').length} por pagar</span></div>
-    <div class="card kpi"><span class="lbl">Total faturado</span><span class="val">${mt(fs.reduce((s, f) => s + totalFat(f), 0)).replace(' MT', '')}</span><span class="sub">MT com IVA</span></div>
+    <div class="card kpi"><span class="lbl">Peças no local</span><span class="val">${nf(pecasNaObra(oid))}</span><span class="sub">${nf(pesoNaObra(oid))} kg</span></div>
+    <div class="card kpi"><span class="lbl">Faturado até</span><span class="val" style="font-size:24px">${fat ? dt(fat) : '—'}</span><span class="sub">${prov ? `${mt(prov.total)} por faturar até hoje` : 'Nada por faturar'}</span></div>
+    <div class="card kpi"><span class="lbl">Adiantamento por usar</span><span class="val">${mt(adiantamentoDisponivel(oid)).replace(' MT', '')}</span><span class="sub">MT pagos no balcão, sem IVA</span></div>
+    <div class="card kpi"><span class="lbl">Faturas</span><span class="val">${fs.length}</span><span class="sub">${fs.filter(f => estadoPag(f) === 'Por pagar').length} por pagar · ${mt(fs.reduce((s, f) => s + totalFat(f), 0))}</span></div>
   </div>
-  <div class="tabs">${[['mapa', 'Mapa de movimentos'], ['inv', 'Inventário actual'], ['fat', 'Faturas da obra']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" onclick="window._to='${t[0]}';render()">${t[1]}</button>`).join('')}</div>
+  <div class="tabs">${[['mapa', 'Mapa de movimentos'], ['inv', 'Inventário actual'], ['ext', 'Extrato por faturar'], ['fat', 'Faturas da obra']].map(t => `<button class="${tab === t[0] ? 'on' : ''}" onclick="window._to='${t[0]}';render()">${t[1]}</button>`).join('')}</div>
   <div class="card">
-    ${tab === 'mapa' ? `<div class="toolbar" style="justify-content:space-between"><span class="muted">Entregas aumentam o saldo; devoluções e perdas reduzem-no.</span><button class="btn sm" onclick="imprimirMapa('${oid}')">Imprimir mapa</button></div><div class="tbl-wrap">${tabelaMapa(oid)}</div>` : ''}
-    ${tab === 'inv' ? `<div class="toolbar" style="justify-content:space-between"><span class="muted">Material que ainda está na obra, por lote levantado, e até quando está pago.</span><button class="btn sm" onclick="imprimirInventario('${oid}')">Imprimir inventário</button></div><div class="tbl-wrap">${tabelaInventario(oid)}</div>` : ''}
+    ${tab === 'mapa' ? `<div class="toolbar" style="justify-content:space-between"><span class="muted">Entregas aumentam o saldo; devoluções e peças em falta reduzem-no.</span><button class="btn sm" onclick="imprimirMapa('${oid}')">Imprimir mapa</button></div><div class="tbl-wrap">${tabelaMapa(oid)}</div>` : ''}
+    ${tab === 'inv' ? `<div class="toolbar" style="justify-content:space-between"><span class="muted">Material que está na obra, com o peso e o custo de reposição (valor cobrado se faltar na devolução).</span><button class="btn sm" onclick="imprimirInventario('${oid}')">Imprimir inventário</button></div><div class="tbl-wrap">${tabelaInventario(oid)}</div>` : ''}
+    ${tab === 'ext' ? (prov ? `<div class="toolbar" style="justify-content:space-between"><span class="muted">Dias ainda não faturados, de ${dt(prov.de)} a ${dt(prov.ate)}. A fatura sai no fim do período (dia 26)${podeFecharConta(oid) ? ' ou já, com Fechar conta' : ''}.</span><button class="btn sm" onclick="verExtrato('${oid}','${prov.de}','${prov.ate}')">Imprimir extrato</button></div><div class="tbl-wrap">${docExtrato(prov, { ...prov, taxaIva: S.config.iva })}</div>` : '<div class="empty">Não há dias por faturar nesta obra.</div>') : ''}
     ${tab === 'fat' ? tabelaFaturas(fs, false) : ''}
   </div>`;
+}
+function fecharContaUI(oid) {
+  const f = tentar(() => fecharConta(oid, agora())); if (!f) return;
+  fecharModal(); salvarERender(); toast(`Fecho de conta: fatura ${f.num}, ${mt(totalFat(f))}.`); verFatura(f.num);
 }
 function imprimirMapa(oid) {
   const o = obra(oid);
@@ -1120,14 +1333,24 @@ function imprimirInventario(oid) {
   modal('Inventário da obra', `<div class="paper">${cabecalho('Inventário em obra', o.id, `<div>Em ${dt(hoje())}</div>`)}${blocoCliente(cliente(o.clienteId), o)}${tabelaInventario(oid)}<div class="sigs"><div>O apontador</div><div></div><div>O cliente</div></div></div>`,
     `<button class="btn" onclick="fecharModal()">Fechar</button><button class="btn pri" onclick="imprimir()">Imprimir</button>`, true);
 }
+/* Inventário de todas as obras de um cliente (conta), obra a obra, com os totais */
+function imprimirInventarioCliente(cid) {
+  const c = cliente(cid), os = obrasDe(cid).filter(o => pecasNaObra(o.id));
+  const tot = os.flatMap(o => linhasInventario(o.id));
+  modal(`Inventário — ${c.nome}`, `<div class="paper">${cabecalho('Inventário do cliente', c.id, `<div>Em ${dt(hoje())}</div>`)}
+    <div class="doc-box"><b>Cliente · ${c.id}</b>${esc(c.nome)}${c.nuit ? ` · NUIT ${esc(c.nuit)}` : ''}<br>${esc(c.contactos)}</div>
+    ${os.map(o => `<div><b>Obra: ${esc(o.nome)}</b> <span style="color:#666">· ${esc(o.local)} · ${o.id}</span></div>${tabelaInventario(o.id)}`).join('') || '<div>Sem material em obra.</div>'}
+    ${os.length > 1 ? `<table class="doc-tot"><tbody><tr><td>Total de peças</td><td class="n">${nf(tot.reduce((s, l) => s + l.saldo, 0))}</td></tr><tr><td>Peso total</td><td class="n">${nf(r2(tot.reduce((s, l) => s + l.peso, 0)))} kg</td></tr><tr class="tt"><td>Custo de reposição</td><td class="n">${mt(r2(tot.reduce((s, l) => s + l.total, 0)))}</td></tr></tbody></table>` : ''}</div>`,
+    `<button class="btn" onclick="fecharModal()">Fechar</button><button class="btn pri" onclick="imprimir()">Imprimir</button>`, true);
+}
 function novoCliente() {
-  M = { tipo: 'cli', editId: null, c: { tipo: 'Empresa', nome: '', nuit: '', morada: '', alvara: '', contactos: '' } };
+  M = { tipo: 'cli', editId: null, c: { tipo: 'Empresa', nome: '', nuit: '', morada: '', alvara: '', contactos: '', desconto: 0 } };
   modal('Novo cliente', '', `<button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn pri" onclick="gravarCliente()">Gravar</button>`);
   redesenhar();
 }
 function editarClienteUI(id) {
   const c = cliente(id);
-  M = { tipo: 'cli', editId: id, c: { tipo: c.tipo, nome: c.nome, nuit: c.nuit, morada: c.morada, alvara: c.alvara, contactos: c.contactos } };
+  M = { tipo: 'cli', editId: id, c: { tipo: c.tipo, nome: c.nome, nuit: c.nuit, morada: c.morada, alvara: c.alvara, contactos: c.contactos, desconto: c.desconto || 0 } };
   modal(`Editar cliente ${id}`, '', `<button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn pri" onclick="gravarCliente()">Gravar alterações</button>`);
   redesenhar();
 }
@@ -1137,7 +1360,9 @@ CORPOS.cli = () => {
   <div class="form"><div class="field full"><label for="nN">Nome</label><input id="nN" value="${esc(c.nome)}" oninput="M.c.nome=this.value"></div>
   ${c.tipo === 'Empresa' ? `<div class="field"><label for="nU">NUIT</label><input id="nU" value="${esc(c.nuit)}" oninput="M.c.nuit=this.value" maxlength="9"></div><div class="field"><label for="nA">Alvará</label><input id="nA" value="${esc(c.alvara)}" oninput="M.c.alvara=this.value"></div>` : ''}
   <div class="field full"><label for="nM">Morada</label><input id="nM" value="${esc(c.morada)}" oninput="M.c.morada=this.value"></div>
-  <div class="field full"><label for="nC">Contactos</label><input id="nC" value="${esc(c.contactos)}" oninput="M.c.contactos=this.value"></div></div>
+  <div class="field"><label for="nC">Contactos</label><input id="nC" value="${esc(c.contactos)}" oninput="M.c.contactos=this.value"></div>
+  <div class="field"><label for="nD">Desconto habitual (%)</label><input id="nD" type="number" min="0" max="100" step="0.5" value="${c.desconto || 0}" oninput="M.c.desconto=+this.value"></div></div>
+  <div class="muted" style="font-size:12.5px">O desconto habitual preenche as linhas das cotações deste cliente; pode ser alterado peça a peça.</div>
   ${M.editId ? `<div class="note">Se mudar o nome, o nome antigo fica guardado no histórico. As faturas já emitidas mantêm-se como estão.</div>` : ''}
   ${h.length ? `<h3>Histórico de nomes</h3><div class="tbl-wrap"><table><thead><tr><th>Data</th><th>De</th><th>Para</th><th>Por</th></tr></thead><tbody>${h.map(x => `<tr><td>${dt(x.quando)}</td><td>${esc(x.de)}</td><td>${esc(x.para)}</td><td>${esc(x.por)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
 };
@@ -1245,7 +1470,7 @@ function vChamada() {
 function abrirEntrega(num) {
   const f = fatura(num);
   M = { tipo: 'ent', num, data: hoje(), matricula: '', motorista: '', apontador: perfil() === 'apontador' ? utilizadorActual().nome : '', obs: '', notas: {} };
-  modal(`Entregar material — senha ${f.senha}`, '', `<button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn pri" onclick="confirmarEntrega()">Confirmar entrega e emitir guia</button>`, true);
+  modal(`Entregar material — senha ${f.senha}`, '', `<button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn pri" onclick="confirmarEntrega()">Confirmar entrega e emitir nota</button>`, true);
   redesenhar();
 }
 CORPOS.ent = () => {
@@ -1253,21 +1478,21 @@ CORPOS.ent = () => {
   return `<div class="doc-cols"><div class="doc-box"><b>Cliente</b>${esc(nomeCliente(o.clienteId))} ${idCli(o.clienteId)}<br><span class="muted">Fatura ${f.num} · paga ${dt(f.pagoEm)} ${hora(f.pagoEm)}</span></div>
     <div class="doc-box"><b>Obra de destino</b>${esc(o.nome)}<br><span class="muted">${esc(o.local)}</span></div></div>
   <div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descrição do artigo</th><th class="n">A entregar</th><th class="n">No armazém</th><th>Descrição / estado das peças</th></tr></thead><tbody>
-  ${f.linhas.filter(l => l.cod).map(l => { const d = noArmazem(f.armazemId, l.cod); return `<tr><td class="code">${l.cod}</td><td>${esc(artigo(l.cod).desc)}</td><td class="n"><b>${nf(l.qtd)}</b></td><td class="n ${l.qtd > d ? 'txt-bad' : ''}">${nf(d)}</td>
+  ${juntarPorCodigo(f.linhas.filter(l => l.cod)).map(l => { const d = noArmazem(f.armazemId, l.cod); return `<tr><td class="code">${l.cod}</td><td>${esc(artigo(l.cod).desc)}</td><td class="n"><b>${nf(l.qtd)}</b></td><td class="n ${l.qtd > d ? 'txt-bad' : ''}">${nf(d)}</td>
     <td><input id="en-${l.cod}" aria-label="Descrição ${l.cod}" value="${esc(M.notas[l.cod] || '')}" oninput="M.notas['${l.cod}']=this.value" placeholder="Ex.: peças novas, pintadas"></td></tr>`; }).join('')}
   </tbody></table></div>
   <div class="form">
-    <div class="field"><label for="eData">Data de carregamento</label><input id="eData" type="date" value="${M.data}" oninput="M.data=this.value"></div>
-    <div class="field"><label for="eMat">Matrícula da viatura</label><input id="eMat" value="${esc(M.matricula)}" oninput="M.matricula=this.value" placeholder="AAA 000 MC"></div>
-    <div class="field"><label for="eMot">Motorista</label><input id="eMot" value="${esc(M.motorista)}" oninput="M.motorista=this.value"></div>
+    <div class="field"><label for="eData">Data de levantamento</label><input id="eData" type="date" value="${M.data}" oninput="M.data=this.value"></div>
+    <div class="field"><label for="eMat">Matrícula do veículo</label><input id="eMat" value="${esc(M.matricula)}" oninput="M.matricula=this.value" placeholder="MMM-00-00"></div>
+    <div class="field"><label for="eMot">Nome completo de quem levanta</label><input id="eMot" value="${esc(M.motorista)}" oninput="M.motorista=this.value"></div>
     <div class="field"><label for="eApo">Apontador</label><input id="eApo" value="${esc(M.apontador)}" oninput="M.apontador=this.value"></div>
     <div class="field full"><label for="eObs">Observações da guia</label><input id="eObs" value="${esc(M.obs)}" oninput="M.obs=this.value" placeholder="Ex.: material conferido com o cliente"></div>
   </div>
-  <div class="note">Confira as peças antes de confirmar. A guia sai do stock do armazém e o material passa a contar na obra.</div>`;
+  <div class="note">Confira as peças antes de confirmar: não se aceita reclamação depois do levantamento. A nota sai em duas vias, o material sai do stock e passa a contar na obra a partir de hoje.</div>`;
 };
 function confirmarEntrega() {
   const g = tentar(() => entregarMaterial(M.num, M)); if (!g) return;
-  fecharModal(); salvarERender(); toast(`${g.num} emitida. Material entregue.`); verGuia(g.num);
+  fecharModal(); salvarERender(); toast(`Nota de entrega ${numPapel(g.num)} emitida. Material entregue.`); verGuia(g.num);
 }
 
 /* =========================================================
@@ -1282,7 +1507,7 @@ const resumoPecas = g => g.linhas.map(l => `${nf(l.qtd + (l.perd || 0))} × ${l.
 function vGuias() {
   const F = window._fgd || (window._fgd = { tipo: 'Todas', de: '', ate: '' }), v = variosArmazens();
   const gs = guiasFiltradas();
-  return `<div class="head"><div><h1>Guias de entrega e devolução</h1><p>As guias de entrega saem da fila de levantamento; as devoluções registam-se aqui. Pode filtrar por datas e imprimir a lista.</p></div>
+  return `<div class="head"><div><h1>Guias de entrega e devolução</h1><p>As notas de entrega saem da fila de levantamento; as devoluções registam-se aqui. A numeração continua a dos blocos em papel. Pode filtrar por datas e imprimir a lista.</p></div>
     <div class="actions"><button class="btn" onclick="imprimirListaGuias()">Imprimir lista</button><button class="btn pri" onclick="novaDevolucao()">Registar devolução</button></div></div>
   <div class="card"><div class="toolbar">
     <div class="seg">${['Todas', 'Entrega', 'Devolução'].map(x => `<button class="${F.tipo === x ? 'on' : ''}" onclick="window._fgd.tipo='${x}';render()">${x}</button>`).join('')}</div>
@@ -1293,14 +1518,14 @@ function vGuias() {
   </div>
   <div class="tbl-wrap"><table><thead><tr><th>N.º</th><th>Tipo</th><th>Data</th>${v ? '<th>Armazém</th>' : ''}<th>Cliente</th><th>Obra</th><th>Peças</th><th>Apontador</th><th></th></tr></thead><tbody>
   ${gs.map(g => { const o = obra(g.obraId); return `<tr><td class="code">${g.num}</td><td>${pill(g.tipo)}</td><td>${dt(g.data)}</td>${v ? `<td>${armTag(g.armazemId)}</td>` : ''}<td>${esc(nomeCliente(o.clienteId))} ${idCli(o.clienteId)}</td><td><a href="#obra-${o.id}">${esc(o.nome)}</a></td><td style="font-size:12.5px">${resumoPecas(g)}${g.obs ? `<div class="muted">${esc(g.obs)}</div>` : ''}</td><td>${esc(g.apontador)}</td><td style="text-align:right"><button class="btn sm" onclick="verGuia('${g.num}')">Ver / imprimir</button></td></tr>`; }).join('') || `<tr><td colspan="9" class="empty">Sem guias neste filtro.</td></tr>`}
-  </tbody></table></div><p class="muted" style="margin:0;font-size:12.5px">${gs.length} guias · ${nf(gs.filter(g => g.tipo === 'Entrega').reduce((s, g) => s + somaLinhas(g.linhas), 0))} peças entregues · ${nf(gs.filter(g => g.tipo === 'Devolução').reduce((s, g) => s + g.linhas.reduce((a, l) => a + l.qtd + (l.perd || 0), 0), 0))} devolvidas ou perdidas</p></div>`;
+  </tbody></table></div><p class="muted" style="margin:0;font-size:12.5px">${gs.length} guias · ${nf(gs.filter(g => g.tipo === 'Entrega').reduce((s, g) => s + somaLinhas(g.linhas), 0))} peças entregues · ${nf(gs.filter(g => g.tipo === 'Devolução').reduce((s, g) => s + g.linhas.reduce((a, l) => a + l.qtd + (l.perd || 0), 0), 0))} devolvidas ou em falta</p></div>`;
 }
 function imprimirListaGuias() {
   const F = window._fgd, gs = guiasFiltradas();
   const intervalo = F.de || F.ate ? `${F.de ? dt(F.de) : 'início'} a ${F.ate ? dt(F.ate) : dt(hoje())}` : 'Todas as datas';
   modal('Lista de guias', `<div class="paper">${cabecalho(`Lista de guias${F.tipo !== 'Todas' ? ' de ' + F.tipo.toLowerCase() : ''}`, intervalo, `<div>Emitida em ${dt(hoje())}</div>`, armAtivo())}
     <table><thead><tr><th>N.º</th><th>Data</th><th>Tipo</th><th>Cliente</th><th>Obra</th><th>Peças e descrição</th><th>Viatura</th></tr></thead><tbody>
-    ${gs.slice().reverse().map(g => { const o = obra(g.obraId); return `<tr><td class="code">${g.num}</td><td>${dt(g.data)}</td><td>${g.tipo}</td><td>${esc(nomeCliente(o.clienteId))}<br><span style="color:#666">${o.clienteId}</span></td><td>${esc(o.nome)}</td><td>${g.linhas.map(l => `${nf(l.qtd + (l.perd || 0))} × ${l.cod}${l.perd ? ` (${l.perd} perdidas)` : ''}${l.nota ? ` — ${esc(l.nota)}` : ''}`).join('<br>')}${g.obs ? `<br><i>${esc(g.obs)}</i>` : ''}</td><td>${esc(g.matricula)}</td></tr>`; }).join('') || '<tr><td colspan="7">Sem guias.</td></tr>'}
+    ${gs.slice().reverse().map(g => { const o = obra(g.obraId); return `<tr><td class="code">${g.num}</td><td>${dt(g.data)}</td><td>${g.tipo}</td><td>${esc(nomeCliente(o.clienteId))}<br><span style="color:#666">${o.clienteId}</span></td><td>${esc(o.nome)}</td><td>${g.linhas.map(l => `${nf(l.qtd + (l.perd || 0))} × ${l.cod}${l.perd ? ` (${l.perd} em falta)` : ''}${l.nota ? ` — ${esc(l.nota)}` : ''}`).join('<br>')}${g.obs ? `<br><i>${esc(g.obs)}</i>` : ''}</td><td>${esc(g.matricula)}</td></tr>`; }).join('') || '<tr><td colspan="7">Sem guias.</td></tr>'}
     </tbody></table><div style="color:#555">${gs.length} guias.</div></div>`,
     `<button class="btn" onclick="fecharModal()">Fechar</button><button class="btn pri" onclick="imprimir()">Imprimir</button>`, true);
 }
@@ -1317,47 +1542,67 @@ CORPOS.dev = () => {
     <div class="field"><label for="dObra">Obra de origem</label><select id="dObra" onchange="M.obraId=this.value;M.linhas={};redesenhar()" ${M.clienteId ? '' : 'disabled'}><option value="">Seleccione a obra…</option>${M.clienteId ? obrasDe(M.clienteId).filter(o => pecasNaObra(o.id)).map(o => `<option value="${o.id}" ${o.id === M.obraId ? 'selected' : ''}>${esc(o.nome)} — ${nf(pecasNaObra(o.id))} peças</option>`).join('') : ''}</select></div>
     ${variosArmazens() ? `<div class="field"><label for="dArm">Armazém que recebe</label><select id="dArm" ${perfil() === 'admin' ? '' : 'disabled'} onchange="M.armazemId=this.value;redesenhar()">${optArmazens(M.armazemId)}</select></div>` : ''}
     <div class="field"><label for="dData">Data de devolução</label><input id="dData" type="date" value="${M.data}" oninput="M.data=this.value"></div>
-    <div class="field"><label for="dMat">Matrícula da viatura</label><input id="dMat" value="${esc(M.matricula)}" oninput="M.matricula=this.value"></div>
-    <div class="field"><label for="dMot">Motorista</label><input id="dMot" value="${esc(M.motorista)}" oninput="M.motorista=this.value"></div>
+    <div class="field"><label for="dMat">Matrícula do veículo</label><input id="dMat" value="${esc(M.matricula)}" oninput="M.matricula=this.value"></div>
+    <div class="field"><label for="dMot">Nome completo de quem devolve</label><input id="dMot" value="${esc(M.motorista)}" oninput="M.motorista=this.value"></div>
     <div class="field"><label for="dApo">Apontador</label><input id="dApo" value="${esc(M.apontador)}" oninput="M.apontador=this.value"></div>
   </div>
-  ${M.obraId ? `<div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="n">Na obra</th><th class="n">Devolvidas</th><th class="n">Danificadas</th><th class="n">Perdidas</th><th>Descrição das peças devolvidas</th><th></th></tr></thead><tbody>
+  ${M.obraId ? `<div class="tbl-wrap"><table><thead><tr><th>Artigo</th><th class="n">Na obra</th><th class="n">Devolvidas</th><th class="n">Danificadas</th><th class="n">Em falta</th><th>Descrição das peças devolvidas</th><th></th></tr></thead><tbody>
     ${cods.map(cod => { const l = M.linhas[cod] || (M.linhas[cod] = { cod, qtd: 0, danif: 0, perd: 0, nota: '' }); return `<tr><td><span class="code">${cod}</span> ${esc(artigo(cod).desc)}</td><td class="n">${nf(saldo[cod])}</td>
       <td class="n"><input id="dq-${cod}" aria-label="Devolvidas ${cod}" type="number" min="0" max="${saldo[cod]}" value="${l.qtd}" oninput="M.linhas['${cod}'].qtd=+this.value"></td>
       <td class="n"><input id="dd-${cod}" aria-label="Danificadas ${cod}" type="number" min="0" value="${l.danif}" oninput="M.linhas['${cod}'].danif=+this.value"></td>
-      <td class="n"><input id="dp-${cod}" aria-label="Perdidas ${cod}" type="number" min="0" value="${l.perd}" oninput="M.linhas['${cod}'].perd=+this.value"></td>
+      <td class="n"><input id="dp-${cod}" aria-label="Em falta ${cod}" type="number" min="0" value="${l.perd}" oninput="M.linhas['${cod}'].perd=+this.value" title="Custo de reposição: ${mt(artigo(cod).reposicao || 0)}"></td>
       <td><input id="dn-${cod}" aria-label="Descrição ${cod}" value="${esc(l.nota)}" oninput="M.linhas['${cod}'].nota=this.value" placeholder="Ex.: 3 com ferrugem"></td>
       <td><button class="btn sm ghost" onclick="M.linhas['${cod}'].qtd=${saldo[cod]};redesenhar()">Tudo</button></td></tr>`; }).join('')}
     </tbody></table></div>
-    <div class="form"><div class="field"><label for="dDan">Valor a cobrar por danos e perdas (MT sem IVA, acordado com o cliente)</label><input id="dDan" type="number" min="0" value="${M.danos}" oninput="M.danos=+this.value"></div>
+    <div class="form"><div class="field"><label for="dDan">Reparação das peças danificadas (MT sem IVA, acordado com o cliente)</label><input id="dDan" type="number" min="0" value="${M.danos}" oninput="M.danos=+this.value"></div>
     <div class="field"><label for="dObs">Observações da guia</label><input id="dObs" value="${esc(M.obs)}" oninput="M.obs=this.value" placeholder="Ex.: devolução parcial"></div></div>
-    <div class="note">Ao registar, o sistema compara os dias em obra com os dias já faturados (na compra e nos períodos mensais) e emite a fatura de acerto.</div>`
+    <div class="note">O dia de devolução conta como dia de aluguer. Os dias são faturados no fim do período (dia 26); se a obra devolver tudo, pode fazer já o <b>fecho de conta</b>. As peças em falta são cobradas logo, ao custo de reposição.</div>`
     : `<div class="empty">Seleccione o cliente e a obra para ver o material no local.</div>`}`;
 };
 function gravarDevolucao() {
   const r = tentar(() => registarDevolucao({ ...M, linhas: Object.values(M.linhas) })); if (!r) return;
   fecharModal(); salvarERender();
-  toast(r.f ? `${r.g.num} registada. Fatura de acerto ${r.f.num}: ${mt(totalFat(r.f))}.` : `${r.g.num} registada. Sem acerto a faturar.`);
+  toast(`Nota de devolução ${numPapel(r.g.num)} registada.${r.f ? ` Fatura de perdas e danos ${r.f.num}: ${mt(totalFat(r.f))}.` : ''}${r.g.restoEmUso ? '' : ' A obra ficou sem material: pode fechar a conta.'}`);
   verGuia(r.g.num);
 }
+/* Nota de entrega / devolução, com os campos e os termos das notas em papel da MozScaff */
 function docGuia(g, via) {
-  const o = obra(g.obraId), c = cliente(o.clienteId), ent = g.tipo === 'Entrega';
+  const o = obra(g.obraId), c = cliente(o.clienteId), ent = g.tipo === 'Entrega', e = S.empresa;
   const peso = r2(g.linhas.reduce((s, l) => s + (l.qtd + (l.perd || 0)) * (artigo(l.cod).peso || 0), 0));
-  return `<div class="paper">${cabecalho(ent ? 'Guia de entrega' : 'Guia de devolução', g.num, `<div style="margin-top:4px"><span class="via">${via}</span></div>${g.fatura ? `<div>Fatura ${g.fatura}</div>` : ''}`, g.armazemId)}
-    ${blocoCliente(c, o)}
-    <div class="doc-cols"><div class="doc-box"><b>${ent ? 'Data de carregamento' : 'Data de devolução'}</b>${dt(g.data)} · Peso total ${nf(peso)} kg</div>
-      <div class="doc-box"><b>Transporte</b>Viatura ${esc(g.matricula)} · Motorista ${esc(g.motorista)} · Apontador ${esc(g.apontador)}</div></div>
-    <table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Quantidade</th>${ent ? '' : '<th class="n">Danificadas</th><th class="n">Perdidas</th>'}<th>Estado / observações</th></tr></thead><tbody>
-    ${g.linhas.map(l => `<tr><td class="code">${l.cod}</td><td>${esc(artigo(l.cod).desc)}</td><td class="n">${nf(l.qtd)}</td>${ent ? '' : `<td class="n">${l.danif || '—'}</td><td class="n">${l.perd || '—'}</td>`}<td>${esc(l.nota || '')}</td></tr>`).join('')}
-    </tbody><tfoot><tr><td colspan="2">Total de peças</td><td class="n">${nf(somaLinhas(g.linhas))}</td>${ent ? '' : `<td></td><td class="n">${nf(g.linhas.reduce((s, l) => s + (l.perd || 0), 0)) || '—'}</td>`}<td></td></tr></tfoot></table>
+  const precoDe = l => l.precoSemana ?? (S.lotes.find(x => x.guia === g.num && x.cod === l.cod) || {}).precoSemana ?? artigo(l.cod).precoSemana;
+  const termos = ent ? ['O equipamento levantado deve ser igual ao equipamento registado na guia.', 'Não se aceita nenhuma reclamação após o levantamento do material.',
+    'O material deve ser devolvido em boas condições e a falta de algum material implicará o pagamento do mesmo.', 'A factura conta a partir da data do levantamento, incluindo a data da devolução.']
+    : ['O equipamento devolvido deve ser igual ao equipamento registado na guia.', 'Caso se registe falta ou danificação de algum material, deve-se informar ao departamento de venda.',
+      'O não cumprimento das observações acima mencionadas implicará uma penalização por parte do trabalhador.'];
+  const vazias = Math.max(0, 8 - g.linhas.length);
+  return `<div class="paper nota">
+    <div class="nota-top">
+      <div class="nota-marca"><div class="nota-ms" aria-hidden="true"><span>M</span><span>S</span></div><div><b>${esc(e.nome.replace(/,? ?Lda\.?$/, ''))}</b> Lda<div class="nota-act">${esc(e.actividade || '')}</div></div></div>
+      <div class="nota-emp"><div class="nota-tit">${ent ? 'NOTA DE ENTREGA' : 'NOTA DE DEVOLUÇÃO'}</div>${esc(e.morada)}<br>${esc(e.contactos)}<br>NUIT ${esc(e.nuit)}
+        <div class="nota-num">N.º ${numPapel(g.num)}</div><span class="via">${via}</span></div>
+    </div>
+    <div class="nota-campos">
+      <div><span>Cliente:</span><b>${esc(c.nome)}</b> <span class="muted-p">${c.id}</span></div><div><span>Data:</span><b>${dt(g.data)}</b></div>
+      <div><span>Obra:</span><b>${esc(o.nome)}</b> <span class="muted-p">${esc(o.local)}</span></div><div>${g.fatura ? `<span>Fatura:</span><b>${g.fatura}</b>` : ''}</div>
+      <div><span>N.º Telefone:</span><b>${esc(c.contactos)}</b></div><div><span>Peso:</span><b>${nf(peso)} kg</b></div>
+    </div>
+    <table class="nota-tab"><colgroup><col style="width:15%"><col style="width:9%"><col><col style="width:22%"></colgroup><thead><tr><th>Código</th><th class="n">Qtd</th><th>Descrição</th><th class="n">${ent ? 'Preço unitário' : 'Danificado'}</th></tr></thead><tbody>
+      ${g.linhas.map(l => `<tr><td class="code">${l.cod}</td><td class="n">${nf(l.qtd)}</td><td>${esc(artigo(l.cod).desc)}${l.perd ? ` <b>— em falta: ${nf(l.perd)}</b>` : ''}${l.nota ? `<div style="color:#555;font-size:11px">${esc(l.nota)}</div>` : ''}</td><td class="n">${ent ? `${n2(precoDe(l))} / semana` : (l.danif ? nf(l.danif) : '')}</td></tr>`).join('')}
+      ${'<tr class="vazia"><td></td><td></td><td></td><td></td></tr>'.repeat(vazias)}
+    </tbody><tfoot><tr><td></td><td class="n">${nf(somaLinhas(g.linhas))}</td><td class="resto">RESTO EM USO</td><td class="resto-sn"><span class="${g.restoEmUso !== false ? 'on' : ''}">SIM</span><span class="${g.restoEmUso === false ? 'on' : ''}">NÃO</span></td></tr></tfoot></table>
     ${g.obs ? `<div><b>Observações:</b> ${esc(g.obs)}</div>` : ''}
-    <div class="sigs"><div>O motorista</div><div>O apontador</div><div>O cliente / recebedor</div></div></div>`;
+    <div class="nota-termos">${ent ? '' : '<b>N.B.:</b> '}${termos.map(t => `<div>${t}</div>`).join('')}</div>
+    <div class="nota-ass">
+      <div><span>Matrícula do veículo:</span><b>${esc(g.matricula)}</b></div><div><span>Apontador:</span><b>${esc(g.apontador)}</b></div>
+      <div><span>Nome completo:</span><b>${esc(g.motorista)}</b></div><div><span>Assinatura:</span><b></b></div>
+    </div></div>`;
 }
 function verGuia(num) {
-  const g = S.guias.find(x => x.num === num);
-  modal(`${g.tipo === 'Entrega' ? 'Guia de entrega' : 'Guia de devolução'} ${g.num}`,
+  const g = S.guias.find(x => x.num === num), ent = g.tipo === 'Entrega';
+  const fecho = !ent && pode('pagamento') && podeFecharConta(g.obraId);
+  modal(`${ent ? 'Nota de entrega' : 'Nota de devolução'} N.º ${numPapel(g.num)}`,
     docGuia(g, 'ORIGINAL — CLIENTE') + `<div class="cut">recortar · 2.ª via</div>` + docGuia(g, 'DUPLICADO — EMPRESA'),
-    `<button class="btn" onclick="fecharModal()">Fechar</button><button class="btn pri" onclick="imprimir()">Imprimir 2 vias</button>`, true);
+    `<button class="btn" onclick="fecharModal()">Fechar</button>${g.fatura && !ent ? `<button class="btn" onclick="verFatura('${g.fatura}')">Fatura ${g.fatura}</button>` : ''}${fecho ? `<button class="btn" onclick="fecharContaUI('${g.obraId}')">Fechar conta da obra</button>` : ''}<button class="btn pri" onclick="imprimir()">Imprimir 2 vias</button>`, true);
 }
 
 /* =========================================================
@@ -1368,14 +1613,14 @@ function vStock() {
   const cats = [...new Set(S.artigos.map(a => a.cat))];
   const as = S.artigos.filter(a => cat === 'Todas' || a.cat === cat);
   const soma = fn => as.reduce((s, a) => s + fn(a.cod), 0);
-  const tab = `<div class="card"><h3>Armazém ${esc(nomeArm(arm || S.armazens[0].id))}</h3><div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Preço / semana</th><th class="n">Preço / dia</th><th class="n">Peso</th><th class="n">Total</th><th class="n">Em obras</th><th class="n">No armazém</th><th class="n">Reservado</th><th class="n">Disponível</th>${pode('artigo') ? '<th></th>' : ''}</tr></thead><tbody>
-    ${as.map(a => { const t = stockTotal(arm, a.cod), d = disponivel(arm, a.cod); return `<tr><td class="code">${a.cod}</td><td>${esc(a.desc)}</td><td class="n">${mt(a.precoSemana)}</td><td class="n muted">${mt(r2(a.precoSemana / 7))}</td><td class="n">${nf(a.peso)} kg</td><td class="n">${nf(t)}</td><td class="n">${nf(alugado(arm, a.cod))}</td><td class="n">${nf(noArmazem(arm, a.cod))}</td><td class="n">${nf(reservado(arm, a.cod)) || '—'}</td><td class="n"><b>${nf(d)}</b> ${t && d < t * 0.2 ? '<span class="pill p-bad">baixo</span>' : ''}</td>${pode('artigo') ? `<td><button class="btn sm" onclick="editarArtigo('${a.cod}')">Editar</button></td>` : ''}</tr>`; }).join('')}
-    </tbody><tfoot><tr><td colspan="5">Totais</td><td class="n">${nf(soma(c => stockTotal(arm, c)))}</td><td class="n">${nf(soma(c => alugado(arm, c)))}</td><td class="n">${nf(soma(c => noArmazem(arm, c)))}</td><td class="n">${nf(soma(c => reservado(arm, c)))}</td><td class="n">${nf(soma(c => disponivel(arm, c)))}</td>${pode('artigo') ? '<td></td>' : ''}</tr></tfoot></table></div>
-    <p class="muted" style="margin:0;font-size:12.5px">Os preços são por semana; o preço por dia é o semanal ÷ 7. <b>Reservado</b>: já pago, à espera de levantamento. ${pode('artigo') ? '' : 'Só o administrador altera preços.'}</p></div>`;
+  const tab = `<div class="card"><h3>Armazém ${esc(nomeArm(arm || S.armazens[0].id))}</h3><div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descrição</th><th class="n">Preço / semana</th><th class="n">Taxa / dia</th><th class="n">Peso</th><th class="n">Custo de reposição</th><th class="n">Total</th><th class="n">Em obras</th><th class="n">No armazém</th><th class="n">Reservado</th><th class="n">Disponível</th>${pode('artigo') ? '<th></th>' : ''}</tr></thead><tbody>
+    ${as.map(a => { const t = stockTotal(arm, a.cod), d = disponivel(arm, a.cod); return `<tr><td class="code">${a.cod}</td><td>${esc(a.desc)}</td><td class="n">${mt(a.precoSemana)}</td><td class="n muted">${mt(taxaDia(a.precoSemana))}</td><td class="n">${nf(a.peso)} kg</td><td class="n">${mt(a.reposicao || 0)}</td><td class="n">${nf(t)}</td><td class="n">${nf(alugado(arm, a.cod))}</td><td class="n">${nf(noArmazem(arm, a.cod))}</td><td class="n">${nf(reservado(arm, a.cod)) || '—'}</td><td class="n"><b>${nf(d)}</b> ${t && d < t * 0.2 ? '<span class="pill p-bad">baixo</span>' : ''}</td>${pode('artigo') ? `<td><button class="btn sm" onclick="editarArtigo('${a.cod}')">Editar</button></td>` : ''}</tr>`; }).join('')}
+    </tbody><tfoot><tr><td colspan="6">Totais</td><td class="n">${nf(soma(c => stockTotal(arm, c)))}</td><td class="n">${nf(soma(c => alugado(arm, c)))}</td><td class="n">${nf(soma(c => noArmazem(arm, c)))}</td><td class="n">${nf(soma(c => reservado(arm, c)))}</td><td class="n">${nf(soma(c => disponivel(arm, c)))}</td>${pode('artigo') ? '<td></td>' : ''}</tr></tfoot></table></div>
+    <p class="muted" style="margin:0;font-size:12.5px">Os preços são por semana; a taxa por dia é o preço semanal ÷ 7, arredondada a 2 casas. O <b>custo de reposição</b> é cobrado quando a peça falta na devolução. <b>Reservado</b>: já pago, à espera de levantamento. ${pode('artigo') ? '' : 'Só o administrador altera preços.'}</p></div>`;
   const matriz = v ? `<div class="card"><h3>Total de cada artigo em cada armazém</h3><div class="tbl-wrap"><table><thead><tr><th>Código</th><th>Descrição</th>${S.armazens.map(x => `<th class="n">${esc(x.nome)}<div class="muted" style="font-weight:400;text-transform:none;letter-spacing:0">total · disponível</div></th>`).join('')}<th class="n">Total geral</th></tr></thead><tbody>
     ${as.map(a => `<tr><td class="code">${a.cod}</td><td>${esc(a.desc)}</td>${S.armazens.map(x => `<td class="n ${x.id === arm ? 'col-on' : ''}">${nf(stockTotal(x.id, a.cod))} · ${nf(disponivel(x.id, a.cod))}</td>`).join('')}<td class="n"><b>${nf(stockTotal(null, a.cod))}</b> · ${nf(disponivel(null, a.cod))}</td></tr>`).join('')}
     </tbody></table></div></div>` : '';
-  return `<div class="head"><div><h1>Stock e preços</h1><p>Cada medida é um artigo próprio, com código, preço semanal e peso.</p></div>
+  return `<div class="head"><div><h1>Stock e preços</h1><p>Cada medida é um artigo próprio, com código, preço semanal, peso e custo de reposição.</p></div>
     <div class="actions">${pode('artigo') ? `<button class="btn pri" onclick="editarArtigo()">Novo artigo</button>` : ''}</div></div>
   <div class="seg">${['Todas', ...cats].map(c => `<button class="${cat === c ? 'on' : ''}" onclick="window._cat='${c}';render()">${c}</button>`).join('')}</div>
   ${tab}${matriz}`;
@@ -1383,7 +1628,7 @@ function vStock() {
 function editarArtigo(cod) {
   if (!pode('artigo')) return toast('Só o administrador pode alterar artigos e preços.');
   const a = cod ? artigo(cod) : null;
-  M = { tipo: 'art', orig: cod || null, a: a ? { ...a } : { cod: '', cat: 'Prumo', medida: '', desc: '', precoSemana: 0, peso: 0 },
+  M = { tipo: 'art', orig: cod || null, a: a ? { ...a } : { cod: '', cat: S.artigos[0].cat, medida: '', desc: '', precoSemana: 0, peso: 0, reposicao: 0 },
     st: Object.fromEntries(S.armazens.map(x => [x.id, a ? stockTotal(x.id, cod) : 0])) };
   modal(a ? `Editar ${cod}` : 'Novo artigo', '', `<button class="btn" onclick="fecharModal()">Cancelar</button><button class="btn pri" onclick="gravarArtigo()">Gravar</button>`);
   redesenhar();
@@ -1391,11 +1636,12 @@ function editarArtigo(cod) {
 CORPOS.art = () => {
   const a = M.a, cats = [...new Set(S.artigos.map(x => x.cat))];
   return `<div class="form">
-    <div class="field"><label for="aC">Código</label><input id="aC" value="${esc(a.cod)}" oninput="M.a.cod=this.value.toUpperCase()" ${M.orig ? 'disabled' : ''} placeholder="Ex.: PR-300"></div>
+    <div class="field"><label for="aC">Código</label><input id="aC" value="${esc(a.cod)}" oninput="M.a.cod=this.value.toUpperCase()" ${M.orig ? 'disabled' : ''} placeholder="Ex.: HOB3000"></div>
     <div class="field"><label for="aK">Categoria</label><input id="aK" list="cats" value="${esc(a.cat)}" oninput="M.a.cat=this.value"><datalist id="cats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist></div>
     <div class="field"><label for="aMd">Medida</label><input id="aMd" value="${esc(a.medida)}" oninput="M.a.medida=this.value" placeholder="Ex.: 3,00 m"></div>
     <div class="field"><label for="aW">Peso por peça (kg)</label><input id="aW" type="number" min="0" step="0.1" value="${a.peso}" oninput="M.a.peso=+this.value"></div>
-    <div class="field"><label for="aP">Preço de aluguer por semana (MT, sem IVA)</label><input id="aP" type="number" min="0" step="0.5" value="${a.precoSemana}" oninput="M.a.precoSemana=+this.value"></div>
+    <div class="field"><label for="aP">Preço de aluguer por semana (MT, sem IVA)</label><input id="aP" type="number" min="0" step="0.01" value="${a.precoSemana}" oninput="M.a.precoSemana=+this.value"></div>
+    <div class="field"><label for="aR">Custo de reposição por peça (MT)</label><input id="aR" type="number" min="0" step="1" value="${a.reposicao || 0}" oninput="M.a.reposicao=+this.value"></div>
     <div class="field full"><label for="aD">Descrição</label><input id="aD" value="${esc(a.desc)}" oninput="M.a.desc=this.value"></div>
   </div>
   <h3>Quantidade total${variosArmazens() ? ' em cada armazém' : ''}</h3>
@@ -1521,7 +1767,7 @@ function passosTutorial() {
       itens: ['O sistema está dividido em <b>Balcão</b> e <b>Armazém</b>.',
         '<b>Balcão</b>: faz a cotação (com ou sem cadastro), aprova, imprime a proforma e recebe o pagamento. Ao pagar, a cotação passa a fatura e o cliente recebe uma senha.',
         '<b>Armazém</b>: o cliente aparece na fila, é chamado pelo nome, recebe o material com a guia e, mais tarde, devolve-o.',
-        '<b>Todos os meses, no dia 26</b>: o sistema fatura os clientes que continuam com material (período de 26 a 25).'],
+        '<b>Todos os meses, no dia 26</b>: o sistema fatura cada obra pelos dias reais do período de 26 a 25, desconta o que já foi pago no balcão e soma o IVA.'],
       dica: 'Use os botões Seguinte e Anterior, ou as setas do teclado. Pode sair a qualquer momento.' },
     { rota: 'painel', alvos: ['#nav'], titulo: 'Menu',
       texto: 'O menu está separado por área: Geral, Balcão e Armazém. Só aparecem as telas permitidas para o seu perfil.',
@@ -1532,7 +1778,8 @@ function passosTutorial() {
     { rota: 'cotacoes', alvos: ['.main .card'], titulo: 'Balcão: Cotações',
       texto: 'Aqui começa tudo. Não é preciso cadastro: basta o nome. Também pode partir de um cliente já registado.',
       itens: ['O período é em <b>semanas</b> (preço semanal) ou em <b>dias</b> (preço semanal ÷ 7).',
-        'Em cada artigo pode dar um <b>desconto</b> em %. O <b>peso</b> das peças entra no preço como custo de transporte. Ao total soma-se o <b>IVA de 16%</b>.',
+        'Em cada artigo pode dar um <b>desconto</b> em % (o desconto habitual do cliente já vem preenchido). O <b>peso</b> das peças entra no preço como custo de transporte. Ao total soma-se o <b>IVA de 16%</b>.',
+        'O valor pago no balcão é um <b>adiantamento</b>: depois desconta-se na fatura mensal.',
         '<b>Editar</b>: a cotação pode ser alterada até ao pagamento.',
         '<b>Aprovar</b>: o interessado passa a cliente (com ID) e escolhe-se a obra. <b>Registar pagamento</b>: a cotação passa a fatura e o cliente recebe a senha.'],
       dica: 'Os preços dos artigos só podem ser alterados pelo administrador. O balcão dá descontos na cotação.' },
@@ -1541,13 +1788,13 @@ function passosTutorial() {
       itens: ['<b>Nova cotação</b> no cartão do cliente: a cotação fica logo ligada ao cliente e às suas obras, e daí à fatura.', '<b>Editar</b>: se mudar o nome, o nome antigo fica no histórico.', 'Toque numa obra para ver o mapa de movimentos, o material no local e as faturas.'] },
     obraEx && { rota: 'obra-' + obraEx.id, alvos: ['.tabs'], titulo: 'Página da obra',
       texto: `Exemplo: ${esc(obraEx.nome)}.`,
-      itens: ['<b>Mapa de movimentos</b>: entregas e devoluções com o saldo acumulado.', '<b>Inventário actual</b>: o que está na obra e até que dia está pago.', 'O mapa e o inventário podem ser impressos.'] },
+      itens: ['<b>Mapa de movimentos</b>: entregas e devoluções com o saldo acumulado.', '<b>Inventário actual</b>: o que está na obra, com o peso e o custo de reposição.', '<b>Extrato por faturar</b>: os dias ainda não faturados, artigo a artigo, como vão sair na fatura.', 'Quando a obra devolve tudo, <b>Fechar conta</b> emite logo a fatura final.'] },
     { rota: 'faturas', alvos: ['.main .card'], titulo: 'Balcão: Faturas',
       texto: 'Todas as faturas, com IVA, e o estado do pagamento de cada uma.',
-      itens: ['<b>Aluguer</b>: emitida no pagamento da cotação. <b>Período</b>: emitida no dia 26 para quem continua com material. <b>Acerto</b>: emitida na devolução.', 'As faturas por pagar têm o botão <b>Registar pagamento</b>. A conta bancária da empresa sai em todas as faturas.', 'Filtre por cliente, obra, período e pagamento.'] },
+      itens: ['<b>Aluguer</b>: paga no balcão (adiantamento). <b>Período</b>: no dia 26, com os dias reais. <b>Fecho de conta</b>: quando a obra devolve tudo. <b>Perdas e danos</b>: na devolução.', 'As faturas por pagar têm o botão <b>Registar pagamento</b>. A conta bancária da empresa sai em todas as faturas.', 'Em baixo, o <b>simulador</b> mostra a regra de cálculo dos dias.'] },
     { rota: 'periodo', alvos: ['#perCard'], titulo: 'Balcão: Faturação mensal',
       texto: 'O período de faturação vai do dia 26 de um mês ao dia 25 do seguinte.',
-      itens: ['No fim de cada período, cada obra que continua com material recebe uma fatura pelos dias ainda não pagos.', 'Com o <b>processamento automático</b> ligado, isto é feito sozinho quando o sistema é aberto a partir do dia 26.', 'Em baixo vê todos os clientes com material, até quando está pago e quanto devem.'] },
+      itens: ['Cada obra recebe uma fatura com o extrato de cada artigo: saldo anterior, entregas e devoluções, dias e valor.', 'Taxa diária = preço semanal ÷ 7. Contam-se o dia de levantamento e o de devolução. Depois: desconto, adiantamento e IVA.', 'Com o <b>processamento automático</b> ligado, isto é feito sozinho quando o sistema é aberto a partir do dia 26.', 'Em baixo vê os clientes com material, o adiantamento por usar, quanto devem e o <b>inventário</b> de cada um.'] },
     { rota: 'relatorios', alvos: ['.main .grid.g2'], titulo: 'Balcão: Relatórios',
       texto: 'Quanto foi faturado em cada período de faturação, a quem e em que obras.',
       itens: ['Toque num período (26 a 25) ou escolha as datas.', 'Os totais mostram o valor sem IVA, o IVA e o total.'] },
@@ -1555,7 +1802,7 @@ function passosTutorial() {
       texto: 'Os clientes que já pagaram aparecem aqui, por ordem de pagamento, com a senha.',
       itens: ['O cliente chega com a <b>proforma</b> ou o <b>talão</b>: escreva o número para o encontrar. Se ainda não pagou, o sistema avisa.',
         '<b>Chamar cliente</b>: o nome aparece no ecrã de chamada e é dito em voz alta.',
-        '<b>Entregar material</b>: confira as peças, escreva a descrição de cada uma se precisar, preencha viatura, motorista e apontador. Sai a guia em duas vias.'],
+        '<b>Entregar material</b>: confira as peças, escreva a descrição de cada uma se precisar, preencha a matrícula, o nome de quem levanta e o apontador. Sai a nota de entrega em duas vias.'],
       dica: p === 'apontador' ? 'Esta é a sua tela principal.' : '' },
     { rota: 'chamada', alvos: ['.ecra-actual'], titulo: 'Armazém: Ecrã de chamada',
       texto: 'Para pôr num televisor na zona de espera. Mostra a senha e o nome de quem está a ser chamado.',
@@ -1563,10 +1810,10 @@ function passosTutorial() {
     { rota: 'guias', alvos: ['.main .head .actions'], titulo: 'Armazém: Guias e devoluções',
       texto: 'Todas as guias de entrega e devolução.',
       itens: ['Filtre por tipo e por datas, ou por período de faturação, e use <b>Imprimir lista</b>.',
-        '<b>Registar devolução</b>: indique as peças devolvidas, danificadas e perdidas, com a descrição de cada uma, e o valor de danos acordado.',
-        'O sistema compara os dias em obra com os dias já pagos e emite a fatura de acerto.'] },
+        '<b>Registar devolução</b>: indique as peças devolvidas, danificadas e em falta, com a descrição de cada uma, e o valor de reparação acordado.',
+        'As peças em falta são cobradas ao custo de reposição. As notas saem como as de papel, com a numeração a continuar.'] },
     { rota: 'stock', alvos: ['.main .card'], titulo: 'Stock e preços',
-      texto: 'O material do armazém, com o preço por semana e o peso de cada peça.',
+      texto: 'O material do armazém, com o preço por semana, o peso e o custo de reposição de cada peça.',
       itens: ['<b>Total</b>: tudo o que pertence ao armazém. <b>Em obras</b>: alugado. <b>Reservado</b>: pago, à espera de levantamento. <b>Disponível</b>: o que ainda se pode alugar.'],
       dica: p === 'admin' ? 'Só o administrador cria artigos e altera preços, pesos e quantidades.' : 'Pode consultar, mas só o administrador altera preços.' },
     { rota: 'config', alvos: ['.main .grid.g2'], titulo: 'Configurações',
