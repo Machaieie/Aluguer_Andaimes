@@ -24,11 +24,31 @@ Feito em HTML, CSS e JavaScript, sem dependências nem servidor.
 7. **Devolução**: peças devolvidas, danificadas e perdidas, com descrição. O sistema compara
    os dias em obra com os dias já pagos e emite a **fatura de acerto** (ou um crédito).
 
-**Faturação mensal**
-8. O período de faturação vai do **dia 26 de um mês ao dia 25 do seguinte**. No fim de cada
-   período, cada obra que continua com material recebe uma fatura pelos dias ainda não pagos.
-   Com o **processamento automático** ligado, isto é feito sozinho quando o sistema é aberto
-   a partir do dia 26.
+**Faturação mensal por obra**
+8. No fim de cada período sai **uma fatura por obra**, pelos dias de aluguer ainda não cobrados:
+   artigo × quantidade × dias em obra (sem o dia de levantamento nem o de devolução), com as
+   devoluções parciais ligadas às entregas correspondentes, os dias já pagos na cotação
+   descontados e os dias pagos e não usados devolvidos como crédito.
+   O ciclo é configurável: **mês civil** (padrão) ou **dia 26 a 25**. Cada obra guarda a data até
+   onde foi faturada, por isso não sai uma segunda fatura para a mesma obra e período. Também se
+   pode emitir uma **fatura individual** para uma obra. Cada fatura mostra o **período cobrado**.
+
+## Guias, movimentos e stock
+
+- As guias têm estado: **Rascunho** (editável, não conta), **Confirmada** (conta nos saldos e no
+  stock) e **Anulada** (deixa de contar, mas o registo fica).
+- Uma guia confirmada pode ser **corrigida** com um motivo: a versão anterior fica guardada e os
+  saldos e o stock são recalculados.
+- **Saldos, stock e faturação são calculados a partir das guias confirmadas** (movimentos).
+- Uma **devolução pode ser maior do que o saldo** da obra: o saldo fica negativo e só entra no
+  armazém o que foi recebido, com o material **bom** e o **danificado** separados.
+- **Guias do livro físico**: lançam-se com o número e a data originais e ficam marcadas como
+  lançamento histórico.
+- Cada guia imprime-se numa **folha própria** (1 ou 2 vias). O conjunto de guias imprime-se com
+  **uma guia por página**. Na guia, a coluna chama-se "Descrição" e a assinatura é do "Segurança".
+- **Histórico de movimentos**: todas as entregas e devoluções por ordem de data, com o saldo da
+  obra, filtros por cliente, obra, artigo e período, e impressão.
+- **Inventário**: impressão com artigos, códigos, descrições, bom, danificado, em obras e total.
 
 ## Utilizadores de demonstração
 
@@ -54,10 +74,28 @@ armazém volta a aparecer nas cotações, no stock e nos relatórios.
 - Clientes particulares e empresas, com ID, histórico de nomes e várias obras (RF07–RF09)
 - Guias de entrega e devolução em duas vias, com descrição das peças; lista de guias por datas para imprimir (RF10–RF14)
 - Mapa de movimentos e inventário de cada obra, com "pago até" (RF15–RF18)
-- Faturação por obra com IVA 16%, conta bancária na fatura, pagamento das faturas (RF19–RF25)
+- Faturação por obra com IVA 16%, período cobrado, conta bancária na fatura, pagamento das faturas (RF19–RF25)
 - Danos e perdas na devolução (RF26–RF27)
-- Relatórios por período de faturação 26–25, cliente e obra (RF28–RF29)
-- Faturação mensal automática dos clientes com material
+- Relatórios por período de faturação, cliente e obra (RF28–RF29)
+- Faturação mensal automática por obra, e fatura individual
+
+## Pontos a confirmar com o cliente
+
+Estão aplicados no protótipo, mas dependem de confirmação:
+
+- **IVA de 16%** em todas as faturas.
+- **Desconto por peça**, em percentagem, dado no balcão.
+- **Peso na fórmula do preço**: hoje entra como custo de transporte por kg (1,50 MT/kg).
+- **Só o administrador altera tarifas.**
+
+Decisões tomadas no protótipo que também convém confirmar:
+
+- Uma guia corrigida depois de a obra ser faturada não altera as faturas já emitidas.
+- Uma guia do livro com data anterior à última faturação da obra entra nos saldos, mas os dias
+  anteriores não são faturados automaticamente.
+- O stock inicial conta como material bom que já estava no armazém antes das guias do livro.
+- A cotação paga no balcão continua a cobrar os dias previstos à cabeça; a fatura mensal só
+  cobra os dias seguintes (ou devolve como crédito os dias não usados).
 
 Os dados ficam guardados no navegador (`localStorage`). Para voltar aos dados
 iniciais: **Configurações → Repor dados de exemplo**.
@@ -68,9 +106,10 @@ Abra o `index.html` no navegador, com duplo clique. Não precisa de instalar nad
 
 ## Testes
 
-Os testes verificam as regras de negócio: preços semanais e diários, desconto, peso, IVA,
-edição da cotação, pagamento, acerto na devolução, período 26–25, processamento automático,
-ID e histórico do cliente, e as permissões de cada perfil.
+Os testes verificam as regras de negócio: preços, desconto, peso, IVA, edição da cotação,
+pagamento, guias em rascunho e confirmadas, correcção com versões, anulação, devolução parcial
+e acima do saldo, stock bom e danificado, guias do livro, ciclo de faturação, faturação por obra
+e individual sem duplicados, processamento automático, ID do cliente e permissões.
 
 ```bash
 npm test

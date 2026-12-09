@@ -293,3 +293,25 @@ body.modo-chamada .main { padding: 0; background: #0d1216; }
 .doc-tot td { padding: 4px 8px; }
 .doc-tot .tt td { font-weight: 700; border-top: 2px solid #111; font-size: 14px; }
 td input[type=number] { max-width: 86px; }
+
+/* ===== Versão 4: guias com estados, movimentos ===== */
+.p-hist { background: color-mix(in srgb, #7a4fd6 14%, transparent); color: #7a4fd6; }
+.linha-anulada td { opacity: .55; text-decoration: line-through; }
+.linha-anulada td:last-child, .linha-anulada td:nth-child(3) { text-decoration: none; }
+.linha-neg td { background: color-mix(in srgb, var(--bad) 6%, transparent); }
+.folhas { display: flex; flex-direction: column; gap: 18px; }
+.marca-agua { position: absolute; top: 42%; left: 50%; transform: translate(-50%, -50%) rotate(-18deg); font: 700 72px/1 var(--display); color: rgba(192, 57, 43, .14); letter-spacing: .1em; pointer-events: none; }
+.periodo-cobrado { border-color: #111; border-width: 2px; }
+@media print {
+  .folhas { gap: 0; }
+  .paper.pagina { break-after: page; page-break-after: always; }
+  .paper.pagina:last-child { break-after: auto; page-break-after: auto; }
+}
+@media print {
+  /* Com um documento aberto, imprime só o documento */
+  body:has(#modalRoot .modal) .app { display: none !important; }
+  body:has(#modalRoot .modal) .modal-b { padding: 0; }
+  .paper { border: 0; padding: 0; }
+  #tourRoot, .toast { display: none !important; }
+}
+td.code, td .code, .paper td.code { white-space: nowrap; }
